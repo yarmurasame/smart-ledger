@@ -7,6 +7,7 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -93,6 +94,7 @@ private fun SmartLedgerRoot(viewModel: LedgerViewModel) {
 
     var notificationAccessEnabled by remember { mutableStateOf(isNotificationListenerEnabled(context)) }
     var accessibilityEnabled by remember { mutableStateOf(PaymentAccessibilityService.isEnabledInSettings(context)) }
+    var ignoringBatteryOpt by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
     var smsGranted by remember { mutableStateOf(hasSmsPermissions(context)) }
 
     DisposableEffect(lifecycleOwner) {
@@ -100,6 +102,7 @@ private fun SmartLedgerRoot(viewModel: LedgerViewModel) {
             if (event == Lifecycle.Event.ON_RESUME) {
                 notificationAccessEnabled = isNotificationListenerEnabled(context)
                 accessibilityEnabled = PaymentAccessibilityService.isEnabledInSettings(context)
+                ignoringBatteryOpt = isIgnoringBatteryOptimizations(context)
                 smsGranted = hasSmsPermissions(context)
             }
         }
@@ -223,18 +226,25 @@ private fun SmartLedgerRoot(viewModel: LedgerViewModel) {
                     updateState = updateState,
                     notificationAccessEnabled = notificationAccessEnabled,
                     accessibilityServiceEnabled = accessibilityEnabled,
+                    batteryOptimizationIgnored = ignoringBatteryOpt,
                     smsPermissionGranted = smsGranted,
                     onOpenNotificationSettings = {
                         val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
-                        context.startActivity(intent)
+                        runCatching { context.startActivity(intent) }
                     },
                     onOpenAccessibilitySettings = {
                         val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
-                        context.startActivity(intent)
+                        runCatching { context.startActivity(intent) }
+                    },
+                    onRequestIgnoreBatteryOptimization = {
+                        openBatteryOptimizationSettings(context)
+                    },
+                    onOpenAppDetailsSettings = {
+                        openAppDetailsSettings(context)
                     },
                     onRequestSmsPermission = {
                         val perms = buildList {
@@ -396,6 +406,38 @@ private fun SmartLedgerRoot(viewModel: LedgerViewModel) {
 private fun isNotificationListenerEnabled(context: android.content.Context): Boolean {
     return NotificationManagerCompat.getEnabledListenerPackages(context)
         .contains(context.packageName)
+}
+
+private fun isIgnoringBatteryOptimizations(context: android.content.Context): Boolean {
+    return try {
+        val pm = context.getSystemService(android.content.Context.POWER_SERVICE) as? PowerManager
+        pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+    } catch (_: Throwable) {
+        false
+    }
+}
+
+private fun openBatteryOptimizationSettings(context: android.content.Context) {
+    val requestIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+        data = Uri.parse("package:${context.packageName}")
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    if (runCatching { context.startActivity(requestIntent) }.isSuccess) return
+
+    val listIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    if (runCatching { context.startActivity(listIntent) }.isSuccess) return
+
+    openAppDetailsSettings(context)
+}
+
+private fun openAppDetailsSettings(context: android.content.Context) {
+    val detailIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.parse("package:${context.packageName}")
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(detailIntent) }
 }
 
 private fun hasSmsPermissions(context: android.content.Context): Boolean {

@@ -6,6 +6,7 @@ import android.service.notification.StatusBarNotification
 import com.smartledger.app.SmartLedgerApp
 import com.smartledger.app.domain.currency.ExchangeRateManager
 import com.smartledger.app.domain.parser.NotificationParser
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -17,7 +18,16 @@ import kotlinx.coroutines.launch
  * 同时将最近捕获记录写入 NotificationDebugStore，便于实测排查通知文案与包名。
  */
 class PaymentNotificationListenerService : NotificationListenerService() {
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        NotificationDebugStore.record(
+            packageName = "[通知监听]",
+            title = "后台入库异常已隔离",
+            content = "${throwable.javaClass.simpleName}: ${throwable.message.orEmpty()}",
+            outcome = "已隔离保护（进程未崩溃）",
+            matched = false
+        )
+    }
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
 
     override fun onListenerConnected() {
         super.onListenerConnected()
@@ -30,6 +40,20 @@ class PaymentNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        try {
+            handleNotificationPosted(sbn)
+        } catch (t: Throwable) {
+            NotificationDebugStore.record(
+                packageName = sbn?.packageName ?: "[通知监听]",
+                title = "解析通知异常已隔离",
+                content = "${t.javaClass.simpleName}: ${t.message.orEmpty()}",
+                outcome = "已跳过该条通知",
+                matched = false
+            )
+        }
+    }
+
+    private fun handleNotificationPosted(sbn: StatusBarNotification?) {
         val notification = sbn?.notification ?: return
         val pkg = sbn.packageName ?: return
         if (pkg == applicationContext.packageName) return

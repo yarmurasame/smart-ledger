@@ -81,9 +81,12 @@ fun RulesAndSettingsScreen(
     updateState: UpdateUiState,
     notificationAccessEnabled: Boolean,
     accessibilityServiceEnabled: Boolean,
+    batteryOptimizationIgnored: Boolean,
     smsPermissionGranted: Boolean,
     onOpenNotificationSettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
+    onRequestIgnoreBatteryOptimization: () -> Unit,
+    onOpenAppDetailsSettings: () -> Unit,
     onRequestSmsPermission: () -> Unit,
     onScanSmsRange: (String?, String?, String) -> Unit,
     onResetAndRescanSmsRange: (String?, String?, String) -> Unit,
@@ -346,6 +349,54 @@ fun RulesAndSettingsScreen(
                         }
                         OutlinedButton(onClick = onOpenAccessibilitySettings) {
                             Text(if (accessibilityServiceEnabled) "去检查" else "去开启")
+                        }
+                    }
+
+                    // 后台保活 / 无后台限制（防 OriginOS/国产 ROM 强杀通知监听与无障碍服务）
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "后台保活 / 无后台限制（防监听与无障碍掉线）",
+                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                text = if (batteryOptimizationIgnored) {
+                                    "已允许忽略电池优化 · 建议再点右侧「应用信息」检查：耗电管理/电池 → 允许后台高耗电(无限制)、权限 → 自启动，并在多任务卡片下拉加锁。"
+                                } else {
+                                    "未开启电池无限制 · 国产系统（如 vivo OriginOS）在锁屏或低电量时会强杀后台，导致无障碍提示「此服务出现故障」。请依次点下方两项设置："
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (batteryOptimizationIgnored) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                }
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onRequestIgnoreBatteryOptimization,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(if (batteryOptimizationIgnored) "电池无限制(已开)" else "一键电池无限制")
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenAppDetailsSettings,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("应用信息(高耗电)")
+                                }
+                            }
                         }
                     }
 
