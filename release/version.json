@@ -1,6 +1,6 @@
 {
-  "versionCode": 6,
-  "versionName": "1.3.1",
-  "apkUrl": "https://github.com/yarmurasame/smart-ledger/releases/download/v1.3.1/smart-ledger-v1.3.1-debug.apk",
-  "releaseNotes": "1. 流水列表新增单条快捷删除按钮与二次确认，防误删更省心\n2. 新增「批量删除」多选模式，支持勾选或全选当前筛选列表一键批量删除\n3. 流水页顶部与设置页「账单数据管理」均新增「一键删除全部记账记录」功能（保留屏蔽规则、预算与汇率设置）"
+  "versionCode": 7,
+  "versionName": "1.3.2",
+  "apkUrl": "https://github.com/yarmurasame/smart-ledger/releases/download/v1.3.2/smart-ledger-v1.3.2-debug.apk",
+  "releaseNotes": "1. 渠道筛选与分类筛选新增「包含模式 / 排除模式」一键切换，想排除单个分类只需勾选该项即可\n2. 手动记账新增「记账时间」选择，支持「精确到日」（日历选择与今天/昨天快捷）和「精确到月」（年月快速选择）\n3. 优化流水列表顶部工具栏排版，解决窄屏下「清空全部」文字被挤压问题"
 }

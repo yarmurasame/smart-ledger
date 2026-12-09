@@ -7,6 +7,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Search
@@ -42,6 +44,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -85,6 +88,12 @@ import com.smartledger.app.ui.SourceFilter
 import com.smartledger.app.ui.TypeFilter
 import com.smartledger.app.ui.components.LedgerDateRangeDialog
 import com.smartledger.app.ui.components.LedgerSingleDatePickerDialog
+import com.smartledger.app.ui.currentDateString
+import com.smartledger.app.ui.currentYearMonth
+import com.smartledger.app.ui.dateDaysAgoString
+import com.smartledger.app.ui.manualDateToTimestampMs
+import com.smartledger.app.ui.manualYearMonthToTimestampMs
+import com.smartledger.app.ui.shiftYearMonth
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -103,10 +112,12 @@ fun TransactionsScreen(
     onTypeFilterChange: (TypeFilter) -> Unit,
     onToggleSourceFilter: (SourceFilter) -> Unit,
     onClearSourceFilters: () -> Unit,
+    onToggleSourceFilterMode: () -> Unit,
     onToggleCategoryFilter: (ExpenseCategory) -> Unit,
     onClearCategoryFilters: () -> Unit,
+    onToggleCategoryFilterMode: () -> Unit,
     onToggleHideExcluded: () -> Unit,
-    onAddManual: (Double, CurrencyCode, String, ExpenseCategory, TransactionType, String) -> Unit,
+    onAddManual: (Double, CurrencyCode, String, ExpenseCategory, TransactionType, String, Long) -> Unit,
     onToggleExcluded: (TransactionEntity) -> Unit,
     onExcludeCounterpartyRule: (String) -> Unit,
     onUnblockCounterpartyRule: (TransactionEntity) -> Unit,
@@ -258,8 +269,14 @@ fun TransactionsScreen(
                 }
             }
 
-            // 渠道多选行
+            // 渠道多选行（支持包含 / 排除模式一键切换）
             item {
+                val isExclude = state.filter.excludeSources
+                val excludeChipColors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.errorContainer,
+                    selectedLabelColor = MaterialTheme.colorScheme.onErrorContainer,
+                    selectedLeadingIconColor = MaterialTheme.colorScheme.error
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -267,11 +284,26 @@ fun TransactionsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(
+                        selected = isExclude,
+                        onClick = onToggleSourceFilterMode,
+                        colors = excludeChipColors,
+                        leadingIcon = if (isExclude) {
+                            { Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        } else null,
+                        label = { Text(if (isExclude) "排除模式" else "包含模式") }
+                    )
+                    FilterChip(
                         selected = state.filter.selectedSources.isEmpty(),
                         onClick = onClearSourceFilters,
                         label = {
                             val cnt = state.filter.selectedSources.size
-                            Text(if (cnt > 0) "全部渠道 (已选$cnt)" else "全部渠道")
+                            Text(
+                                when {
+                                    cnt == 0 -> "全部渠道"
+                                    isExclude -> "全部渠道 (已排除$cnt)"
+                                    else -> "全部渠道 (已选$cnt)"
+                                }
+                            )
                         }
                     )
                     SourceFilter.entries.forEach { src ->
@@ -279,17 +311,35 @@ fun TransactionsScreen(
                         FilterChip(
                             selected = isSelected,
                             onClick = { onToggleSourceFilter(src) },
+                            colors = if (isExclude) excludeChipColors else FilterChipDefaults.filterChipColors(),
                             leadingIcon = if (isSelected) {
-                                { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                {
+                                    Icon(
+                                        imageVector = if (isExclude) Icons.Default.Close else Icons.Default.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             } else null,
-                            label = { Text(src.label) }
+                            label = {
+                                Text(
+                                    text = src.label,
+                                    textDecoration = if (isExclude && isSelected) TextDecoration.LineThrough else TextDecoration.None
+                                )
+                            }
                         )
                     }
                 }
             }
 
-            // 分类多选行
+            // 分类多选行（支持包含 / 排除模式一键切换）
             item {
+                val isExclude = state.filter.excludeCategories
+                val excludeChipColors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.errorContainer,
+                    selectedLabelColor = MaterialTheme.colorScheme.onErrorContainer,
+                    selectedLeadingIconColor = MaterialTheme.colorScheme.error
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -297,11 +347,26 @@ fun TransactionsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(
+                        selected = isExclude,
+                        onClick = onToggleCategoryFilterMode,
+                        colors = excludeChipColors,
+                        leadingIcon = if (isExclude) {
+                            { Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        } else null,
+                        label = { Text(if (isExclude) "排除模式" else "包含模式") }
+                    )
+                    FilterChip(
                         selected = state.filter.selectedCategories.isEmpty(),
                         onClick = onClearCategoryFilters,
                         label = {
                             val cnt = state.filter.selectedCategories.size
-                            Text(if (cnt > 0) "全部分类 (已选$cnt)" else "全部分类")
+                            Text(
+                                when {
+                                    cnt == 0 -> "全部分类"
+                                    isExclude -> "全部分类 (已排除$cnt)"
+                                    else -> "全部分类 (已选$cnt)"
+                                }
+                            )
                         }
                     )
                     ExpenseCategory.entries.forEach { cat ->
@@ -309,10 +374,22 @@ fun TransactionsScreen(
                         FilterChip(
                             selected = isSelected,
                             onClick = { onToggleCategoryFilter(cat) },
+                            colors = if (isExclude) excludeChipColors else FilterChipDefaults.filterChipColors(),
                             leadingIcon = if (isSelected) {
-                                { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                {
+                                    Icon(
+                                        imageVector = if (isExclude) Icons.Default.Close else Icons.Default.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             } else null,
-                            label = { Text(cat.displayName) }
+                            label = {
+                                Text(
+                                    text = cat.displayName,
+                                    textDecoration = if (isExclude && isSelected) TextDecoration.LineThrough else TextDecoration.None
+                                )
+                            }
                         )
                     }
                 }
@@ -353,41 +430,51 @@ fun TransactionsScreen(
                     if (!selectionMode) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "当前列表 ${state.filteredTransactions.size} 笔（全部 ${state.allTransactions.size} 笔）",
+                                text = "当前 ${state.filteredTransactions.size} 笔 · 共 ${state.allTransactions.size} 笔",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (state.filteredTransactions.isNotEmpty()) {
-                                    TextButton(
-                                        onClick = {
-                                            selectionMode = true
-                                            selectedIds = emptySet()
-                                        }
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Checklist,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("批量删除")
-                                    }
-                                }
-                                TextButton(onClick = { showDeleteAllConfirm = true }) {
+                            if (state.filteredTransactions.isNotEmpty()) {
+                                TextButton(
+                                    onClick = {
+                                        selectionMode = true
+                                        selectedIds = emptySet()
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
                                     Icon(
-                                        Icons.Default.DeleteSweep,
+                                        Icons.Default.Checklist,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.error,
                                         modifier = Modifier.size(16.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("清空全部", color = MaterialTheme.colorScheme.error)
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text("批量删除", maxLines = 1, softWrap = false)
                                 }
+                            }
+                            TextButton(
+                                onClick = { showDeleteAllConfirm = true },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.DeleteSweep,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text(
+                                    "清空全部",
+                                    color = MaterialTheme.colorScheme.error,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                         }
                     } else {
@@ -565,11 +652,18 @@ fun TransactionsScreen(
     }
 
     if (showAddDialog) {
+        val initialDate = when (state.dateScope.mode) {
+            DateScopeMode.SINGLE_DAY -> state.dateScope.singleDate
+            else -> currentDateString()
+        }
+        val initialYearMonth = state.dateScope.effectiveYearMonth().ifBlank { currentYearMonth() }
         AddManualTransactionDialog(
             exchangeRates = exchangeRates,
+            initialDate = initialDate,
+            initialYearMonth = initialYearMonth,
             onDismiss = { showAddDialog = false },
-            onConfirm = { amount, currency, party, cat, type, note ->
-                onAddManual(amount, currency, party, cat, type, note)
+            onConfirm = { amount, currency, party, cat, type, note, timestamp ->
+                onAddManual(amount, currency, party, cat, type, note, timestamp)
                 showAddDialog = false
             }
         )
@@ -1416,11 +1510,18 @@ private fun TransactionDetailDialog(
     )
 }
 
+private enum class ManualTimePrecision(val label: String) {
+    DAY("精确到日"),
+    MONTH("精确到月")
+}
+
 @Composable
 private fun AddManualTransactionDialog(
     exchangeRates: ExchangeRatesSnapshot,
+    initialDate: String,
+    initialYearMonth: String,
     onDismiss: () -> Unit,
-    onConfirm: (Double, CurrencyCode, String, ExpenseCategory, TransactionType, String) -> Unit
+    onConfirm: (Double, CurrencyCode, String, ExpenseCategory, TransactionType, String, Long) -> Unit
 ) {
     var amountText by remember { mutableStateOf("") }
     var currency by remember { mutableStateOf(CurrencyCode.CNY) }
@@ -1428,6 +1529,10 @@ private fun AddManualTransactionDialog(
     var note by remember { mutableStateOf("") }
     var category by remember { mutableStateOf(ExpenseCategory.DINING) }
     var type by remember { mutableStateOf(TransactionType.EXPENSE) }
+    var timePrecision by remember { mutableStateOf(ManualTimePrecision.DAY) }
+    var selectedDate by remember { mutableStateOf(initialDate) }
+    var selectedYearMonth by remember { mutableStateOf(initialYearMonth) }
+    var showDatePicker by remember { mutableStateOf(false) }
 
     val parsedAmount = amountText.trim().replace(",", "").toDoubleOrNull()
     val previewCnyCents = parsedAmount?.takeIf { it > 0.0 }?.let {
@@ -1438,7 +1543,10 @@ private fun AddManualTransactionDialog(
         onDismissRequest = onDismiss,
         title = { Text("手动记一笔") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = type == TransactionType.EXPENSE,
@@ -1451,6 +1559,148 @@ private fun AddManualTransactionDialog(
                         label = { Text("收入") }
                     )
                 }
+
+                // 记账时间（支持精确到日 / 精确到月）
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "记账时间",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                ManualTimePrecision.entries.forEach { precision ->
+                                    FilterChip(
+                                        selected = timePrecision == precision,
+                                        onClick = { timePrecision = precision },
+                                        label = { Text(precision.label) }
+                                    )
+                                }
+                            }
+                        }
+
+                        if (timePrecision == ManualTimePrecision.DAY) {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showDatePicker = true },
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.CalendarMonth,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = selectedDate,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Text(
+                                        text = "点击选日期",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val today = currentDateString()
+                                val yesterday = dateDaysAgoString(1)
+                                AssistChip(
+                                    onClick = { selectedDate = today },
+                                    label = { Text("今天") }
+                                )
+                                AssistChip(
+                                    onClick = { selectedDate = yesterday },
+                                    label = { Text("昨天") }
+                                )
+                            }
+                        } else {
+                            val ymParts = selectedYearMonth.split("-")
+                            val ymYear = ymParts.getOrNull(0)?.toIntOrNull() ?: currentYearMonth().substring(0, 4).toInt()
+                            val ymMonth = ymParts.getOrNull(1)?.toIntOrNull() ?: 1
+
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    IconButton(onClick = { selectedYearMonth = shiftYearMonth(selectedYearMonth, -1) }) {
+                                        Icon(Icons.Default.ChevronLeft, contentDescription = "上个月")
+                                    }
+                                    Text(
+                                        text = "${ymYear}年${"%02d".format(ymMonth)}月",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    IconButton(onClick = { selectedYearMonth = shiftYearMonth(selectedYearMonth, 1) }) {
+                                        Icon(Icons.Default.ChevronRight, contentDescription = "下个月")
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                AssistChip(
+                                    onClick = { selectedYearMonth = currentYearMonth() },
+                                    label = { Text("本月") }
+                                )
+                                (1..12).forEach { m ->
+                                    val candidate = "%04d-%02d".format(ymYear, m)
+                                    FilterChip(
+                                        selected = candidate == selectedYearMonth,
+                                        onClick = { selectedYearMonth = candidate },
+                                        label = { Text("${m}月") }
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "将归入 $selectedYearMonth 月度账单统计（默认记在当月 1 日）",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1515,7 +1765,11 @@ private fun AddManualTransactionDialog(
                 onClick = {
                     val amt = parsedAmount ?: return@TextButton
                     if (amt <= 0.0) return@TextButton
-                    onConfirm(amt, currency, counterparty, category, type, note)
+                    val ts = when (timePrecision) {
+                        ManualTimePrecision.DAY -> manualDateToTimestampMs(selectedDate)
+                        ManualTimePrecision.MONTH -> manualYearMonthToTimestampMs(selectedYearMonth)
+                    }
+                    onConfirm(amt, currency, counterparty, category, type, note, ts)
                 }
             ) {
                 Text("保存")
@@ -1525,4 +1779,17 @@ private fun AddManualTransactionDialog(
             TextButton(onClick = onDismiss) { Text("取消") }
         }
     )
+
+    if (showDatePicker) {
+        LedgerSingleDatePickerDialog(
+            title = "选择记账日期",
+            initialDate = selectedDate,
+            onDismiss = { showDatePicker = false },
+            onConfirm = { picked ->
+                selectedDate = picked
+                selectedYearMonth = picked.take(7)
+                showDatePicker = false
+            }
+        )
+    }
 }

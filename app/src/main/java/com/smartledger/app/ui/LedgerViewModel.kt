@@ -93,7 +93,9 @@ data class FilterState(
     val searchQuery: String = "",
     val typeFilter: TypeFilter = TypeFilter.ALL,
     val selectedSources: Set<SourceFilter> = emptySet(),
+    val excludeSources: Boolean = false,
     val selectedCategories: Set<ExpenseCategory> = emptySet(),
+    val excludeCategories: Boolean = false,
     val hideExcluded: Boolean = false
 )
 
@@ -246,29 +248,7 @@ class LedgerViewModel(
         val totalExcludedExpense = excludedExpenses.sumOf { it.amountCents }
         val netExpense = totalValidExpense - totalValidIncome
 
-        val filtered = periodTx.filter { tx ->
-            if (filter.hideExcluded && tx.isExcluded) return@filter false
-            when (filter.typeFilter) {
-                TypeFilter.ALL -> Unit
-                TypeFilter.EXPENSE -> if (tx.type != TransactionType.EXPENSE) return@filter false
-                TypeFilter.INCOME -> if (tx.type != TransactionType.INCOME) return@filter false
-            }
-            if (filter.selectedSources.isNotEmpty()) {
-                val matchedAnySource = filter.selectedSources.any { matchesSourceFilter(tx.source, it) }
-                if (!matchedAnySource) return@filter false
-            }
-            if (filter.selectedCategories.isNotEmpty() && tx.category !in filter.selectedCategories) {
-                return@filter false
-            }
-            if (filter.searchQuery.isNotBlank()) {
-                val q = filter.searchQuery.trim()
-                val hit = tx.counterparty.contains(q, ignoreCase = true) ||
-                    tx.note.contains(q, ignoreCase = true) ||
-                    (tx.bankName?.contains(q, ignoreCase = true) == true)
-                if (!hit) return@filter false
-            }
-            true
-        }
+        val filtered = periodTx.filter { tx -> matchesLedgerFilter(tx, filter) }
 
         val filteredExp = filtered
             .filter { it.type == TransactionType.EXPENSE && !it.isExcluded }
@@ -449,6 +429,10 @@ class LedgerViewModel(
         filterState.value = filterState.value.copy(selectedSources = emptySet())
     }
 
+    fun toggleSourceFilterMode() {
+        filterState.value = filterState.value.copy(excludeSources = !filterState.value.excludeSources)
+    }
+
     fun toggleCategoryFilter(category: ExpenseCategory) {
         val current = filterState.value.selectedCategories
         val updated = if (category in current) current - category else current + category
@@ -457,6 +441,10 @@ class LedgerViewModel(
 
     fun clearCategoryFilters() {
         filterState.value = filterState.value.copy(selectedCategories = emptySet())
+    }
+
+    fun toggleCategoryFilterMode() {
+        filterState.value = filterState.value.copy(excludeCategories = !filterState.value.excludeCategories)
     }
 
     fun toggleHideExcluded() {
@@ -469,7 +457,8 @@ class LedgerViewModel(
         counterparty: String,
         category: ExpenseCategory,
         type: TransactionType,
-        note: String
+        note: String,
+        timestamp: Long = System.currentTimeMillis()
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             val snap = ExchangeRateManager.currentSnapshot()
@@ -496,7 +485,8 @@ class LedgerViewModel(
                 counterparty = counterparty,
                 category = category,
                 type = type,
-                note = finalNote
+                note = finalNote,
+                timestamp = timestamp
             )
             emitIngestToast("手动记账", status)
         }
@@ -972,15 +962,6 @@ class LedgerViewModel(
         return "$title：解析${s.totalParsed}笔，新增${s.inserted}笔（不计入${s.markedExcluded}笔）$dupPart，拦截${s.droppedByRule}笔"
     }
 
-    private fun matchesSourceFilter(source: TransactionSource, filter: SourceFilter): Boolean {
-        return when (filter) {
-            SourceFilter.WECHAT -> source == TransactionSource.WECHAT_NOTIFICATION || source == TransactionSource.WECHAT_BILL_IMPORT
-            SourceFilter.ALIPAY -> source == TransactionSource.ALIPAY_NOTIFICATION || source == TransactionSource.ALIPAY_BILL_IMPORT
-            SourceFilter.CREDIT_CARD -> source == TransactionSource.CREDIT_CARD_SMS
-            SourceFilter.MANUAL -> source == TransactionSource.MANUAL
-        }
-    }
-
     private fun sourceGroupLabel(source: TransactionSource): String = when (source) {
         TransactionSource.WECHAT_NOTIFICATION, TransactionSource.WECHAT_BILL_IMPORT -> "微信"
         TransactionSource.ALIPAY_NOTIFICATION, TransactionSource.ALIPAY_BILL_IMPORT -> "支付宝"
@@ -1102,6 +1083,108 @@ fun localDateStringToUtcMillis(dateStr: String): Long? {
 fun timestampToYearMonth(timestampMs: Long): String {
     val cal = Calendar.getInstance().apply { timeInMillis = timestampMs }
     return "%04d-%02d".format(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1)
+}
+
+fun timestampToDateString(timestampMs: Long): String {
+    val cal = Calendar.getInstance().apply { timeInMillis = timestampMs }
+    return "%04d-%02d-%02d".format(
+        cal.get(Calendar.YEAR),
+        cal.get(Calendar.MONTH) + 1,
+        cal.get(Calendar.DAY_OF_MONTH)
+    )
+}
+
+fun shiftYearMonth(yearMonth: String, deltaMonths: Int): String {
+    val parts = yearMonth.split("-")
+    val year = parts.getOrNull(0)?.toIntOrNull() ?: Calendar.getInstance().get(Calendar.YEAR)
+    val month = (parts.getOrNull(1)?.toIntOrNull() ?: 1) - 1
+    val cal = Calendar.getInstance().apply {
+        set(Calendar.YEAR, year)
+        set(Calendar.MONTH, month)
+        set(Calendar.DAY_OF_MONTH, 1)
+        add(Calendar.MONTH, deltaMonths)
+    }
+    return "%04d-%02d".format(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1)
+}
+
+/** 将手动记账选择的日期（yyyy-MM-dd）转为时间戳：选今天则保留当前时刻，其余落在该日 12:00 */
+fun manualDateToTimestampMs(dateStr: String, nowMs: Long = System.currentTimeMillis()): Long {
+    if (dateStr.trim() == timestampToDateString(nowMs)) return nowMs
+    val parts = dateStr.trim().split("-")
+    if (parts.size != 3) return nowMs
+    val year = parts[0].toIntOrNull() ?: return nowMs
+    val month = parts[1].toIntOrNull() ?: return nowMs
+    val day = parts[2].toIntOrNull() ?: return nowMs
+    val cal = Calendar.getInstance().apply {
+        set(Calendar.YEAR, year)
+        set(Calendar.MONTH, month - 1)
+        set(Calendar.DAY_OF_MONTH, day)
+        set(Calendar.HOUR_OF_DAY, 12)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    return cal.timeInMillis
+}
+
+/** 将手动记账选择的月份（yyyy-MM）转为时间戳：落在该月 1 日 12:00，稳定归入对应月份账单 */
+fun manualYearMonthToTimestampMs(yearMonth: String, nowMs: Long = System.currentTimeMillis()): Long {
+    val parts = yearMonth.trim().split("-")
+    if (parts.size != 2) return nowMs
+    val year = parts[0].toIntOrNull() ?: return nowMs
+    val month = parts[1].toIntOrNull() ?: return nowMs
+    val cal = Calendar.getInstance().apply {
+        set(Calendar.YEAR, year)
+        set(Calendar.MONTH, month - 1)
+        set(Calendar.DAY_OF_MONTH, 1)
+        set(Calendar.HOUR_OF_DAY, 12)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    return cal.timeInMillis
+}
+
+fun matchesSourceFilter(source: TransactionSource, filter: SourceFilter): Boolean {
+    return when (filter) {
+        SourceFilter.WECHAT -> source == TransactionSource.WECHAT_NOTIFICATION || source == TransactionSource.WECHAT_BILL_IMPORT
+        SourceFilter.ALIPAY -> source == TransactionSource.ALIPAY_NOTIFICATION || source == TransactionSource.ALIPAY_BILL_IMPORT
+        SourceFilter.CREDIT_CARD -> source == TransactionSource.CREDIT_CARD_SMS
+        SourceFilter.MANUAL -> source == TransactionSource.MANUAL
+    }
+}
+
+fun matchesLedgerFilter(tx: TransactionEntity, filter: FilterState): Boolean {
+    if (filter.hideExcluded && tx.isExcluded) return false
+    when (filter.typeFilter) {
+        TypeFilter.ALL -> Unit
+        TypeFilter.EXPENSE -> if (tx.type != TransactionType.EXPENSE) return false
+        TypeFilter.INCOME -> if (tx.type != TransactionType.INCOME) return false
+    }
+    if (filter.selectedSources.isNotEmpty()) {
+        val matchedAnySource = filter.selectedSources.any { matchesSourceFilter(tx.source, it) }
+        if (filter.excludeSources) {
+            if (matchedAnySource) return false
+        } else {
+            if (!matchedAnySource) return false
+        }
+    }
+    if (filter.selectedCategories.isNotEmpty()) {
+        val matchedCategory = tx.category in filter.selectedCategories
+        if (filter.excludeCategories) {
+            if (matchedCategory) return false
+        } else {
+            if (!matchedCategory) return false
+        }
+    }
+    if (filter.searchQuery.isNotBlank()) {
+        val q = filter.searchQuery.trim()
+        val hit = tx.counterparty.contains(q, ignoreCase = true) ||
+            tx.note.contains(q, ignoreCase = true) ||
+            (tx.bankName?.contains(q, ignoreCase = true) == true)
+        if (!hit) return false
+    }
+    return true
 }
 
 private fun resolveDateScopeBounds(scope: DateScope): Triple<Long, Long, Int> {

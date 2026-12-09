@@ -4,8 +4,16 @@ import com.smartledger.app.data.model.ExclusionAction
 import com.smartledger.app.data.model.ExclusionMatchType
 import com.smartledger.app.data.model.ExclusionRuleEntity
 import com.smartledger.app.data.model.ExpenseCategory
+import com.smartledger.app.data.model.TransactionEntity
 import com.smartledger.app.data.model.TransactionSource
 import com.smartledger.app.data.model.TransactionType
+import com.smartledger.app.ui.FilterState
+import com.smartledger.app.ui.SourceFilter
+import com.smartledger.app.ui.manualDateToTimestampMs
+import com.smartledger.app.ui.manualYearMonthToTimestampMs
+import com.smartledger.app.ui.matchesLedgerFilter
+import com.smartledger.app.ui.timestampToDateString
+import com.smartledger.app.ui.timestampToYearMonth
 import com.smartledger.app.domain.currency.CurrencyCode
 import com.smartledger.app.domain.currency.ExchangeRateManager
 import com.smartledger.app.domain.currency.ExchangeRatesSnapshot
@@ -477,5 +485,59 @@ class ParserAndExclusionTest {
             }
             bos.toByteArray()
         }
+    }
+
+    @Test
+    fun filterExcludeSingleCategoryAndSource() {
+        val sample = listOf(
+            TransactionEntity(
+                id = 1, amountCents = 2500, type = TransactionType.EXPENSE,
+                source = TransactionSource.WECHAT_NOTIFICATION, category = ExpenseCategory.DINING,
+                counterparty = "沙县小吃", timestamp = 1_760_000_000_000L, dedupKey = "k1"
+            ),
+            TransactionEntity(
+                id = 2, amountCents = 12000, type = TransactionType.EXPENSE,
+                source = TransactionSource.ALIPAY_BILL_IMPORT, category = ExpenseCategory.SHOPPING,
+                counterparty = "淘宝购物", timestamp = 1_760_000_000_000L, dedupKey = "k2"
+            ),
+            TransactionEntity(
+                id = 3, amountCents = 500, type = TransactionType.EXPENSE,
+                source = TransactionSource.CREDIT_CARD_SMS, category = ExpenseCategory.TRANSPORT,
+                counterparty = "地铁出行", timestamp = 1_760_000_000_000L, dedupKey = "k3"
+            )
+        )
+
+        // 排除单个分类：只排掉购物，其余全部保留
+        val excludeShopping = FilterState(
+            selectedCategories = setOf(ExpenseCategory.SHOPPING),
+            excludeCategories = true
+        )
+        val afterCatExclude = sample.filter { matchesLedgerFilter(it, excludeShopping) }
+        assertEquals(listOf(1L, 3L), afterCatExclude.map { it.id })
+
+        // 包含模式：仅看购物
+        val includeShopping = FilterState(
+            selectedCategories = setOf(ExpenseCategory.SHOPPING),
+            excludeCategories = false
+        )
+        assertEquals(listOf(2L), sample.filter { matchesLedgerFilter(it, includeShopping) }.map { it.id })
+
+        // 排除单个渠道：排除微信，保留支付宝与农行信用卡
+        val excludeWechat = FilterState(
+            selectedSources = setOf(SourceFilter.WECHAT),
+            excludeSources = true
+        )
+        assertEquals(listOf(2L, 3L), sample.filter { matchesLedgerFilter(it, excludeWechat) }.map { it.id })
+    }
+
+    @Test
+    fun manualDateAndMonthTimestamps() {
+        val dayTs = manualDateToTimestampMs("2026-10-05", nowMs = 1_796_800_000_000L)
+        assertEquals("2026-10-05", timestampToDateString(dayTs))
+        assertEquals("2026-10", timestampToYearMonth(dayTs))
+
+        val monthTs = manualYearMonthToTimestampMs("2026-08")
+        assertEquals("2026-08", timestampToYearMonth(monthTs))
+        assertEquals("2026-08-01", timestampToDateString(monthTs))
     }
 }
