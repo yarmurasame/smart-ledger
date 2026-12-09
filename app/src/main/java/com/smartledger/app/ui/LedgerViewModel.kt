@@ -10,6 +10,7 @@ import com.smartledger.app.data.model.ExclusionAction
 import com.smartledger.app.data.model.ExclusionMatchType
 import com.smartledger.app.data.model.ExclusionRuleEntity
 import com.smartledger.app.data.model.ExpenseCategory
+import com.smartledger.app.data.model.PendingDuplicateEntity
 import com.smartledger.app.data.model.TransactionEntity
 import com.smartledger.app.data.model.TransactionSource
 import com.smartledger.app.data.model.TransactionType
@@ -36,13 +37,18 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 enum class SourceFilter(val label: String) {
     WECHAT("微信"),
@@ -55,6 +61,32 @@ enum class TypeFilter(val label: String) {
     ALL("全部"),
     EXPENSE("仅支出"),
     INCOME("仅收入")
+}
+
+enum class DateScopeMode(val label: String) {
+    MONTH("按月"),
+    SINGLE_DAY("按单日"),
+    DATE_RANGE("日期范围")
+}
+
+data class DateScope(
+    val mode: DateScopeMode = DateScopeMode.MONTH,
+    val yearMonth: String = currentYearMonth(),
+    val singleDate: String = currentDateString(),
+    val startDate: String = firstDayOfMonthString(currentYearMonth()),
+    val endDate: String = currentDateString()
+) {
+    fun effectiveYearMonth(): String = when (mode) {
+        DateScopeMode.MONTH -> yearMonth
+        DateScopeMode.SINGLE_DAY -> singleDate.take(7)
+        DateScopeMode.DATE_RANGE -> endDate.take(7)
+    }
+
+    fun periodLabel(): String = when (mode) {
+        DateScopeMode.MONTH -> yearMonth
+        DateScopeMode.SINGLE_DAY -> singleDate
+        DateScopeMode.DATE_RANGE -> "$startDate ~ $endDate"
+    }
 }
 
 data class FilterState(
@@ -112,6 +144,9 @@ data class ExchangeRateUiState(
 
 data class LedgerUiState(
     val yearMonth: String = currentYearMonth(),
+    val dateScope: DateScope = DateScope(),
+    val periodLabel: String = currentYearMonth(),
+    val periodDayCount: Int = 30,
     val filter: FilterState = FilterState(),
     val filteredTransactions: List<TransactionEntity> = emptyList(),
     val filteredExpenseCents: Long = 0L,
@@ -128,7 +163,8 @@ data class LedgerUiState(
     val topCounterparties: List<CounterpartyStat> = emptyList(),
     val monthlySummaries: Map<String, MonthlySummary> = emptyMap(),
     val allTransactions: List<TransactionEntity> = emptyList(),
-    val exclusionRules: List<ExclusionRuleEntity> = emptyList()
+    val exclusionRules: List<ExclusionRuleEntity> = emptyList(),
+    val pendingDuplicates: List<PendingDuplicateEntity> = emptyList()
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -136,7 +172,7 @@ class LedgerViewModel(
     private val repository: LedgerRepository
 ) : ViewModel() {
 
-    private val selectedMonth = MutableStateFlow(currentYearMonth())
+    private val dateScopeState = MutableStateFlow(DateScope())
     private val filterState = MutableStateFlow(FilterState())
 
     private val _toastMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -155,17 +191,30 @@ class LedgerViewModel(
 
     private var autoUpdateChecked = false
 
-    private val currentBudgetFlow = selectedMonth.flatMapLatest { ym ->
-        repository.observeBudget(ym)
+    private val currentBudgetFlow = dateScopeState
+        .map { it.effectiveYearMonth() }
+        .distinctUntilChanged()
+        .flatMapLatest { ym -> repository.observeBudget(ym) }
+
+    private val dbSnapshotFlow = combine(
+        repository.observeAllTransactions(),
+        repository.observeExclusionRules(),
+        currentBudgetFlow,
+        repository.observePendingDuplicates()
+    ) { allTx, rules, budget, pendingDups ->
+        DbSnapshot(allTx, rules, budget, pendingDups)
     }
 
     val uiState: StateFlow<LedgerUiState> = combine(
-        selectedMonth,
+        dateScopeState,
         filterState,
-        repository.observeAllTransactions(),
-        repository.observeExclusionRules(),
-        currentBudgetFlow
-    ) { ym, filter, allTx, rules, budget ->
+        dbSnapshotFlow
+    ) { scope, filter, db ->
+        val allTx = db.allTransactions
+        val rules = db.exclusionRules
+        val budget = db.budget
+        val pendingDups = db.pendingDuplicates
+
         // 全量按月聚合（供年历总览与多月统计瞬间使用）
         val monthlyMap = allTx
             .groupBy { timestampToYearMonth(it.timestamp) }
@@ -185,19 +234,19 @@ class LedgerViewModel(
                 )
             }
 
-        val (startMs, endMs) = monthRangeMs(ym)
-        val monthTx = allTx.filter { it.timestamp in startMs until endMs }
+        val (startMs, endMs, dayCount) = resolveDateScopeBounds(scope)
+        val periodTx = allTx.filter { it.timestamp in startMs until endMs }
 
-        val validExpenses = monthTx.filter { it.type == TransactionType.EXPENSE && !it.isExcluded }
-        val validIncome = monthTx.filter { it.type == TransactionType.INCOME && !it.isExcluded }
-        val excludedExpenses = monthTx.filter { it.type == TransactionType.EXPENSE && it.isExcluded }
+        val validExpenses = periodTx.filter { it.type == TransactionType.EXPENSE && !it.isExcluded }
+        val validIncome = periodTx.filter { it.type == TransactionType.INCOME && !it.isExcluded }
+        val excludedExpenses = periodTx.filter { it.type == TransactionType.EXPENSE && it.isExcluded }
 
         val totalValidExpense = validExpenses.sumOf { it.amountCents }
         val totalValidIncome = validIncome.sumOf { it.amountCents }
         val totalExcludedExpense = excludedExpenses.sumOf { it.amountCents }
         val netExpense = totalValidExpense - totalValidIncome
 
-        val filtered = monthTx.filter { tx ->
+        val filtered = periodTx.filter { tx ->
             if (filter.hideExcluded && tx.isExcluded) return@filter false
             when (filter.typeFilter) {
                 TypeFilter.ALL -> Unit
@@ -259,7 +308,10 @@ class LedgerViewModel(
             .take(10)
 
         LedgerUiState(
-            yearMonth = ym,
+            yearMonth = scope.effectiveYearMonth(),
+            dateScope = scope,
+            periodLabel = scope.periodLabel(),
+            periodDayCount = dayCount,
             filter = filter,
             filteredTransactions = filtered,
             filteredExpenseCents = filteredExp,
@@ -276,7 +328,8 @@ class LedgerViewModel(
             topCounterparties = topCounterparties,
             monthlySummaries = monthlyMap,
             allTransactions = allTx,
-            exclusionRules = rules
+            exclusionRules = rules,
+            pendingDuplicates = pendingDups
         )
     }.stateIn(
         scope = viewModelScope,
@@ -284,8 +337,46 @@ class LedgerViewModel(
         initialValue = LedgerUiState()
     )
 
+    fun setDateScopeMode(mode: DateScopeMode) {
+        val cur = dateScopeState.value
+        dateScopeState.value = when (mode) {
+            DateScopeMode.MONTH -> cur.copy(
+                mode = DateScopeMode.MONTH,
+                yearMonth = cur.effectiveYearMonth()
+            )
+            DateScopeMode.SINGLE_DAY -> cur.copy(mode = DateScopeMode.SINGLE_DAY)
+            DateScopeMode.DATE_RANGE -> cur.copy(mode = DateScopeMode.DATE_RANGE)
+        }
+    }
+
+    fun shiftPeriod(delta: Int) {
+        val cur = dateScopeState.value
+        when (cur.mode) {
+            DateScopeMode.MONTH -> shiftMonth(delta)
+            DateScopeMode.SINGLE_DAY -> {
+                val nextDate = shiftDateString(cur.singleDate, delta)
+                dateScopeState.value = cur.copy(
+                    singleDate = nextDate,
+                    yearMonth = nextDate.take(7)
+                )
+            }
+            DateScopeMode.DATE_RANGE -> {
+                val span = resolveDateScopeBounds(cur).third.coerceAtLeast(1)
+                val step = span * delta
+                val nextStart = shiftDateString(cur.startDate, step)
+                val nextEnd = shiftDateString(cur.endDate, step)
+                dateScopeState.value = cur.copy(
+                    startDate = nextStart,
+                    endDate = nextEnd,
+                    yearMonth = nextEnd.take(7)
+                )
+            }
+        }
+    }
+
     fun shiftMonth(delta: Int) {
-        val parts = selectedMonth.value.split("-")
+        val cur = dateScopeState.value
+        val parts = cur.yearMonth.split("-")
         val year = parts.getOrNull(0)?.toIntOrNull() ?: return
         val month = parts.getOrNull(1)?.toIntOrNull() ?: return
         val cal = Calendar.getInstance().apply {
@@ -294,13 +385,50 @@ class LedgerViewModel(
             set(Calendar.DAY_OF_MONTH, 1)
             add(Calendar.MONTH, delta)
         }
-        selectedMonth.value = "%04d-%02d".format(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1)
+        val nextYm = "%04d-%02d".format(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1)
+        dateScopeState.value = cur.copy(
+            mode = DateScopeMode.MONTH,
+            yearMonth = nextYm,
+            startDate = firstDayOfMonthString(nextYm),
+            endDate = lastDayOfMonthString(nextYm)
+        )
     }
 
     fun selectMonth(yearMonth: String) {
         if (Regex("^\\d{4}-\\d{2}$").matches(yearMonth)) {
-            selectedMonth.value = yearMonth
+            dateScopeState.value = dateScopeState.value.copy(
+                mode = DateScopeMode.MONTH,
+                yearMonth = yearMonth,
+                startDate = firstDayOfMonthString(yearMonth),
+                endDate = lastDayOfMonthString(yearMonth)
+            )
         }
+    }
+
+    fun selectSingleDate(dateStr: String) {
+        if (Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(dateStr)) {
+            dateScopeState.value = dateScopeState.value.copy(
+                mode = DateScopeMode.SINGLE_DAY,
+                singleDate = dateStr,
+                yearMonth = dateStr.take(7)
+            )
+        }
+    }
+
+    fun selectDateRange(startDateStr: String, endDateStr: String) {
+        val dateRegex = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+        if (!dateRegex.matches(startDateStr) || !dateRegex.matches(endDateStr)) return
+        val (orderedStart, orderedEnd) = if (startDateStr <= endDateStr) {
+            startDateStr to endDateStr
+        } else {
+            endDateStr to startDateStr
+        }
+        dateScopeState.value = dateScopeState.value.copy(
+            mode = DateScopeMode.DATE_RANGE,
+            startDate = orderedStart,
+            endDate = orderedEnd,
+            yearMonth = orderedEnd.take(7)
+        )
     }
 
     fun updateSearchQuery(query: String) {
@@ -397,6 +525,50 @@ class LedgerViewModel(
         }
     }
 
+    fun unblockCounterpartyByRule(tx: TransactionEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val removedCount = repository.unblockCounterparty(tx.counterparty, tx.note)
+            if (removedCount > 0) {
+                _toastMessages.tryEmit("已取消屏蔽「${tx.counterparty}」，移除 $removedCount 条规则并恢复计入统计")
+            } else {
+                if (tx.isExcluded) {
+                    repository.toggleTransactionExcluded(tx)
+                }
+                _toastMessages.tryEmit("已恢复「${tx.counterparty}」计入统计")
+            }
+        }
+    }
+
+    fun approvePendingDuplicate(item: PendingDuplicateEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = repository.approvePendingDuplicate(item)
+            if (ok) {
+                _toastMessages.tryEmit("已保留为新账单：${item.counterparty}")
+            }
+        }
+    }
+
+    fun dismissPendingDuplicate(item: PendingDuplicateEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.dismissPendingDuplicate(item)
+            _toastMessages.tryEmit("已忽略重复记录：${item.counterparty}")
+        }
+    }
+
+    fun approveAllPendingDuplicates() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val kept = repository.approveAllPendingDuplicates()
+            _toastMessages.tryEmit("已全部保留 $kept 笔疑似重复账单")
+        }
+    }
+
+    fun dismissAllPendingDuplicates() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val removed = repository.dismissAllPendingDuplicates()
+            _toastMessages.tryEmit("已全部忽略 $removed 笔重复账单")
+        }
+    }
+
     fun updateTransactionCategory(tx: TransactionEntity, category: ExpenseCategory) {
         viewModelScope.launch(Dispatchers.IO) {
             repository.updateTransactionCategory(tx, category)
@@ -436,7 +608,7 @@ class LedgerViewModel(
     }
 
     fun saveBudget(limitCents: Long, alertThresholdPercent: Int) {
-        val ym = selectedMonth.value
+        val ym = dateScopeState.value.effectiveYearMonth()
         viewModelScope.launch(Dispatchers.IO) {
             repository.saveBudget(ym, limitCents, alertThresholdPercent)
             _toastMessages.tryEmit("已保存 $ym 月度预算")
@@ -661,27 +833,41 @@ class LedgerViewModel(
         }
     }
 
-    fun scanRecentSms(context: Context, days: Int = 30) {
+    fun scanSmsRange(
+        context: Context,
+        startDateStr: String?,
+        endDateStr: String?,
+        rangeLabel: String
+    ) {
+        val startMs = startDateStr?.let { dateStringToStartMs(it) }
+        val endMs = endDateStr?.let { dateStringToEndExclusiveMs(it) }
         viewModelScope.launch {
             val summary = withContext(Dispatchers.IO) {
                 runCatching {
-                    SmsHistoryScanner.scanRecentDays(context, repository, days)
+                    SmsHistoryScanner.scanRange(context, repository, startMs, endMs)
                 }.getOrNull()
             }
             if (summary == null) {
                 _toastMessages.tryEmit("读取短信失败，请先授予短信读取权限")
             } else {
-                _toastMessages.tryEmit(formatSummary("近${days}天农行短信扫描完成", summary))
+                _toastMessages.tryEmit(formatSummary("${rangeLabel}农行短信扫描完成", summary))
             }
         }
     }
 
-    fun resetAndRescanSms(context: Context, days: Int = 90) {
+    fun resetAndRescanSmsRange(
+        context: Context,
+        startDateStr: String?,
+        endDateStr: String?,
+        rangeLabel: String
+    ) {
+        val startMs = startDateStr?.let { dateStringToStartMs(it) }
+        val endMs = endDateStr?.let { dateStringToEndExclusiveMs(it) }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val deleted = repository.clearCreditCardSmsTransactions()
-                    val summary = SmsHistoryScanner.scanRecentDays(context, repository, days)
+                    val summary = SmsHistoryScanner.scanRange(context, repository, startMs, endMs)
                     deleted to summary
                 }.getOrNull()
             }
@@ -689,9 +875,27 @@ class LedgerViewModel(
                 _toastMessages.tryEmit("重扫短信失败，请先授予短信读取权限")
             } else {
                 val (deleted, summary) = result
-                _toastMessages.tryEmit("已清理旧短信 $deleted 笔，${formatSummary("重扫近${days}天农行短信", summary)}")
+                _toastMessages.tryEmit("已清理旧短信 $deleted 笔，${formatSummary("重扫${rangeLabel}农行短信", summary)}")
             }
         }
+    }
+
+    fun scanRecentSms(context: Context, days: Int = 30) {
+        scanSmsRange(
+            context = context,
+            startDateStr = dateDaysAgoString(days),
+            endDateStr = null,
+            rangeLabel = "近${days}天"
+        )
+    }
+
+    fun resetAndRescanSms(context: Context, days: Int = 90) {
+        resetAndRescanSmsRange(
+            context = context,
+            startDateStr = dateDaysAgoString(days),
+            endDateStr = null,
+            rangeLabel = "近${days}天"
+        )
     }
 
     fun simulateSampleCapture(sampleType: String) {
@@ -734,14 +938,19 @@ class LedgerViewModel(
         val msg = when (status) {
             IngestStatus.INSERTED -> "$prefix：已入账"
             IngestStatus.INSERTED_EXCLUDED -> "$prefix：命中忽略规则，已标为不计入统计"
-            IngestStatus.SKIPPED_DUPLICATE -> "$prefix：检测到重复记录，已自动跳过"
+            IngestStatus.PENDING_DUPLICATE -> "$prefix：发现疑似重复，已放入顶部「待确认重复」列表等你判断"
+            IngestStatus.SKIPPED_DUPLICATE -> "$prefix：已在待确认重复列表中，无需重复加入"
             IngestStatus.DROPPED_BY_RULE -> "$prefix：命中忽略规则，已直接拦截不入账"
         }
         _toastMessages.tryEmit(msg)
     }
 
     private fun formatSummary(title: String, s: ImportSummary): String {
-        return "$title：解析${s.totalParsed}笔，新增${s.inserted}笔（不计入${s.markedExcluded}笔），去重${s.skippedDuplicate}笔，拦截${s.droppedByRule}笔"
+        val dupPart = buildString {
+            if (s.pendingDuplicate > 0) append("，疑似重复待你确认${s.pendingDuplicate}笔")
+            if (s.skippedDuplicate > 0) append("，已在待确认队列${s.skippedDuplicate}笔")
+        }
+        return "$title：解析${s.totalParsed}笔，新增${s.inserted}笔（不计入${s.markedExcluded}笔）$dupPart，拦截${s.droppedByRule}笔"
     }
 
     private fun matchesSourceFilter(source: TransactionSource, filter: SourceFilter): Boolean {
@@ -768,14 +977,139 @@ class LedgerViewModel(
     }
 }
 
+private data class DbSnapshot(
+    val allTransactions: List<TransactionEntity>,
+    val exclusionRules: List<ExclusionRuleEntity>,
+    val budget: BudgetEntity?,
+    val pendingDuplicates: List<PendingDuplicateEntity>
+)
+
 fun currentYearMonth(): String {
     val cal = Calendar.getInstance()
     return "%04d-%02d".format(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1)
 }
 
+fun currentDateString(): String {
+    val cal = Calendar.getInstance()
+    return "%04d-%02d-%02d".format(
+        cal.get(Calendar.YEAR),
+        cal.get(Calendar.MONTH) + 1,
+        cal.get(Calendar.DAY_OF_MONTH)
+    )
+}
+
+fun dateDaysAgoString(daysAgo: Int): String {
+    val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_MONTH, -daysAgo) }
+    return "%04d-%02d-%02d".format(
+        cal.get(Calendar.YEAR),
+        cal.get(Calendar.MONTH) + 1,
+        cal.get(Calendar.DAY_OF_MONTH)
+    )
+}
+
+fun firstDayOfMonthString(yearMonth: String): String {
+    return if (Regex("^\\d{4}-\\d{2}$").matches(yearMonth)) "$yearMonth-01" else "${currentYearMonth()}-01"
+}
+
+fun lastDayOfMonthString(yearMonth: String): String {
+    val parts = yearMonth.split("-")
+    val year = parts.getOrNull(0)?.toIntOrNull() ?: Calendar.getInstance().get(Calendar.YEAR)
+    val month = (parts.getOrNull(1)?.toIntOrNull() ?: 1) - 1
+    val cal = Calendar.getInstance().apply {
+        set(Calendar.YEAR, year)
+        set(Calendar.MONTH, month)
+        set(Calendar.DAY_OF_MONTH, 1)
+    }
+    val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+    return "%04d-%02d-%02d".format(year, month + 1, maxDay)
+}
+
+fun shiftDateString(dateStr: String, deltaDays: Int): String {
+    val startMs = dateStringToStartMs(dateStr) ?: System.currentTimeMillis()
+    val cal = Calendar.getInstance().apply {
+        timeInMillis = startMs
+        add(Calendar.DAY_OF_MONTH, deltaDays)
+    }
+    return "%04d-%02d-%02d".format(
+        cal.get(Calendar.YEAR),
+        cal.get(Calendar.MONTH) + 1,
+        cal.get(Calendar.DAY_OF_MONTH)
+    )
+}
+
+fun dateStringToStartMs(dateStr: String): Long? {
+    val parts = dateStr.trim().split("-")
+    if (parts.size != 3) return null
+    val year = parts[0].toIntOrNull() ?: return null
+    val month = parts[1].toIntOrNull() ?: return null
+    val day = parts[2].toIntOrNull() ?: return null
+    val cal = Calendar.getInstance().apply {
+        set(Calendar.YEAR, year)
+        set(Calendar.MONTH, month - 1)
+        set(Calendar.DAY_OF_MONTH, day)
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    return cal.timeInMillis
+}
+
+fun dateStringToEndExclusiveMs(dateStr: String): Long? {
+    val start = dateStringToStartMs(dateStr) ?: return null
+    val cal = Calendar.getInstance().apply {
+        timeInMillis = start
+        add(Calendar.DAY_OF_MONTH, 1)
+    }
+    return cal.timeInMillis
+}
+
+/** Material3 DatePicker 返回的是 UTC 午夜毫秒，必须用 UTC 时区解析以免东八区少一天 */
+fun utcMillisToLocalDateString(utcMillis: Long): String {
+    val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
+    return fmt.format(Date(utcMillis))
+}
+
+fun localDateStringToUtcMillis(dateStr: String): Long? {
+    val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+        isLenient = false
+    }
+    return runCatching { fmt.parse(dateStr)?.time }.getOrNull()
+}
+
 fun timestampToYearMonth(timestampMs: Long): String {
     val cal = Calendar.getInstance().apply { timeInMillis = timestampMs }
     return "%04d-%02d".format(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1)
+}
+
+private fun resolveDateScopeBounds(scope: DateScope): Triple<Long, Long, Int> {
+    return when (scope.mode) {
+        DateScopeMode.MONTH -> {
+            val (s, e) = monthRangeMs(scope.yearMonth)
+            val days = (((e - s) + 43_200_000L) / 86_400_000L).toInt().coerceAtLeast(1)
+            Triple(s, e, days)
+        }
+        DateScopeMode.SINGLE_DAY -> {
+            val s = dateStringToStartMs(scope.singleDate) ?: monthRangeMs(scope.yearMonth).first
+            val e = dateStringToEndExclusiveMs(scope.singleDate) ?: (s + 86_400_000L)
+            Triple(s, e, 1)
+        }
+        DateScopeMode.DATE_RANGE -> {
+            val rawS = dateStringToStartMs(scope.startDate)
+            val rawE = dateStringToEndExclusiveMs(scope.endDate)
+            if (rawS != null && rawE != null && rawE > rawS) {
+                val days = (((rawE - rawS) + 43_200_000L) / 86_400_000L).toInt().coerceAtLeast(1)
+                Triple(rawS, rawE, days)
+            } else {
+                val (s, e) = monthRangeMs(scope.yearMonth)
+                val days = (((e - s) + 43_200_000L) / 86_400_000L).toInt().coerceAtLeast(1)
+                Triple(s, e, days)
+            }
+        }
+    }
 }
 
 private fun monthRangeMs(yearMonth: String): Pair<Long, Long> {

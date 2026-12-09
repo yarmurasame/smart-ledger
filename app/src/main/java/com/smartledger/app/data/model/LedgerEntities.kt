@@ -66,3 +66,30 @@ data class BudgetEntity(
     /** 预警阈值百分比，默认 80% */
     val alertThresholdPercent: Int = 80
 )
+
+/**
+ * 疑似重复待用户人工确认队列：避免把短时间内同金额的真实多笔消费误删。
+ */
+@Entity(tableName = "pending_duplicates")
+data class PendingDuplicateEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val amountCents: Long,
+    val type: TransactionType = TransactionType.EXPENSE,
+    val source: TransactionSource,
+    val counterparty: String,
+    val category: ExpenseCategory = ExpenseCategory.OTHER,
+    val cardLast4: String? = null,
+    val bankName: String? = null,
+    val note: String = "",
+    val rawText: String = "",
+    val timestamp: Long,
+    val dedupKey: String,
+    /** 命中的库内已有账单 ID（便于回溯对照） */
+    val existingTransactionId: Long? = null,
+    /** 库内已有账单摘要（时间 / 商户 / 金额 / 来源 / 备注） */
+    val existingSummary: String = "",
+    /** 触发疑似重复的原因说明 */
+    val duplicateReason: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)

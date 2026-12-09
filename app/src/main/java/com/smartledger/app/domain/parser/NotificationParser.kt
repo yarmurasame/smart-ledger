@@ -11,7 +11,10 @@ object NotificationParser {
         "已支付", "支付成功", "付款", "扣款", "支出", "消费", "已扣", "交易成功", "花呗"
     )
     private val incomeKeywords = listOf(
-        "收款到账", "已收款", "收到转账", "收钱码收款", "向你转账", "已存入", "收到红包", "退款到账"
+        "收款到账", "已收款", "收到转账", "收钱码收款", "向你转账", "已存入", "收到红包"
+    )
+    private val refundKeywords = listOf(
+        "退还", "退款", "退回", "原路退回", "退货", "退费", "返还", "冲正", "撤销"
     )
     private val ignoreKeywords = listOf(
         "验证码", "登录", "好友请求", "撤回了一条消息", "语音通话", "视频通话", "账单已出",
@@ -48,8 +51,11 @@ object NotificationParser {
         val fullText = "$cleanTitle $cleanContent".trim()
         if (fullText.isBlank()) return null
 
-        // 过滤明显非交易通知
+        // 过滤明显非交易通知及退还/退款通知（退还不计入支出）
         if (ignoreKeywords.any { fullText.contains(it, ignoreCase = true) }) {
+            return null
+        }
+        if (refundKeywords.any { fullText.contains(it, ignoreCase = true) }) {
             return null
         }
 

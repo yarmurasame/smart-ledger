@@ -25,6 +25,7 @@ class SmartLedgerApp : Application() {
             transactionDao = database.transactionDao(),
             exclusionRuleDao = database.exclusionRuleDao(),
             budgetDao = database.budgetDao(),
+            pendingDuplicateDao = database.pendingDuplicateDao(),
             onBudgetAlert = { info -> budgetNotifier.notifyBudgetAlert(info) }
         )
     }

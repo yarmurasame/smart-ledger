@@ -46,7 +46,19 @@ import com.smartledger.app.domain.parser.AmountParser
 import com.smartledger.app.ui.ExchangeRateUiState
 import com.smartledger.app.ui.LedgerUiState
 import com.smartledger.app.ui.UpdateUiState
+import com.smartledger.app.ui.components.LedgerSingleDatePickerDialog
+import com.smartledger.app.ui.currentDateString
+import com.smartledger.app.ui.dateDaysAgoString
 import java.util.Locale
+
+private enum class SmsScanPreset(val label: String, val days: Int?) {
+    DAYS_30("近30天", 30),
+    DAYS_90("近90天", 90),
+    DAYS_180("近180天", 180),
+    DAYS_365("近1年", 365),
+    ALL("全部历史", null),
+    CUSTOM("自定义日期", -1)
+}
 
 @Composable
 fun RulesAndSettingsScreen(
@@ -57,8 +69,8 @@ fun RulesAndSettingsScreen(
     smsPermissionGranted: Boolean,
     onOpenNotificationSettings: () -> Unit,
     onRequestSmsPermission: () -> Unit,
-    onScanRecentSms: () -> Unit,
-    onResetAndRescanSms: () -> Unit,
+    onScanSmsRange: (String?, String?, String) -> Unit,
+    onResetAndRescanSmsRange: (String?, String?, String) -> Unit,
     onPickBillFile: () -> Unit,
     onRefreshExchangeRates: () -> Unit,
     onSaveCustomExchangeRates: (Double, Double, Double) -> Unit,
@@ -75,6 +87,28 @@ fun RulesAndSettingsScreen(
     var action by remember { mutableStateOf(ExclusionAction.MARK_EXCLUDED) }
     var updateSourceInput by remember(updateState.updateSource) { mutableStateOf(updateState.updateSource) }
     var autoCheckInput by remember(updateState.autoCheckEnabled) { mutableStateOf(updateState.autoCheckEnabled) }
+
+    // 短信扫描历史范围状态
+    var smsPreset by remember { mutableStateOf(SmsScanPreset.DAYS_90) }
+    var smsCustomStart by remember { mutableStateOf(dateDaysAgoString(90)) }
+    var smsCustomEnd by remember { mutableStateOf(currentDateString()) }
+    var pickingSmsStart by remember { mutableStateOf(false) }
+    var pickingSmsEnd by remember { mutableStateOf(false) }
+
+    val resolvedSmsRange: Triple<String?, String?, String> = remember(smsPreset, smsCustomStart, smsCustomEnd) {
+        when (smsPreset) {
+            SmsScanPreset.ALL -> Triple(null, null, "全部历史")
+            SmsScanPreset.CUSTOM -> {
+                val s = if (smsCustomStart <= smsCustomEnd) smsCustomStart else smsCustomEnd
+                val e = if (smsCustomStart <= smsCustomEnd) smsCustomEnd else smsCustomStart
+                Triple(s, e, "$s~$e")
+            }
+            else -> {
+                val d = smsPreset.days ?: 30
+                Triple(dateDaysAgoString(d), null, smsPreset.label)
+            }
+        }
+    }
 
     val snap = exchangeRateState.snapshot
     var usdRateInput by remember(snap.usdToCny) {
@@ -258,7 +292,7 @@ fun RulesAndSettingsScreen(
                             Text("农业银行信用卡短信采集（仅 95599）", fontWeight = FontWeight.SemiBold)
                             Text(
                                 text = if (smsPermissionGranted) {
-                                    "已授权，仅采集农行消费短信（自动忽略其他银行），支持美元/日元/马币自动换算"
+                                    "已授权，仅采集农行消费短信（自动忽略退还/返现与其他银行），支持美元/日元/马币自动换算"
                                 } else {
                                     "未授权，需授予短信读取权限（仅采农行短信）"
                                 },
@@ -266,19 +300,99 @@ fun RulesAndSettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        OutlinedButton(
-                            onClick = if (smsPermissionGranted) onScanRecentSms else onRequestSmsPermission
-                        ) {
-                            Text(if (smsPermissionGranted) "扫近30天" else "去授权")
+                        if (!smsPermissionGranted) {
+                            OutlinedButton(onClick = onRequestSmsPermission) {
+                                Text("去授权")
+                            }
                         }
                     }
 
                     if (smsPermissionGranted) {
-                        OutlinedButton(
-                            onClick = onResetAndRescanSms,
-                            modifier = Modifier.fillMaxWidth()
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
                         ) {
-                            Text("清理旧短信误采记录并重扫近 90 天农行短信")
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "选择短信历史扫描范围（当前：${resolvedSmsRange.third}）",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    SmsScanPreset.entries.forEach { preset ->
+                                        FilterChip(
+                                            selected = smsPreset == preset,
+                                            onClick = { smsPreset = preset },
+                                            label = { Text(preset.label) }
+                                        )
+                                    }
+                                }
+                                if (smsPreset == SmsScanPreset.CUSTOM) {
+                                    val s = if (smsCustomStart <= smsCustomEnd) smsCustomStart else smsCustomEnd
+                                    val e = if (smsCustomStart <= smsCustomEnd) smsCustomEnd else smsCustomStart
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { pickingSmsStart = true },
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Column {
+                                                Text("开始日期", style = MaterialTheme.typography.labelSmall)
+                                                Text(s, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = { pickingSmsEnd = true },
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Column {
+                                                Text("结束日期", style = MaterialTheme.typography.labelSmall)
+                                                Text(e, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            onScanSmsRange(
+                                                resolvedSmsRange.first,
+                                                resolvedSmsRange.second,
+                                                resolvedSmsRange.third
+                                            )
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("扫描所选范围")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            onResetAndRescanSmsRange(
+                                                resolvedSmsRange.first,
+                                                resolvedSmsRange.second,
+                                                resolvedSmsRange.third
+                                            )
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("清理旧短信并重扫")
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -543,5 +657,29 @@ fun RulesAndSettingsScreen(
         }
 
         item { Spacer(modifier = Modifier.height(24.dp)) }
+    }
+
+    if (pickingSmsStart) {
+        LedgerSingleDatePickerDialog(
+            initialDate = smsCustomStart,
+            title = "选择短信扫描开始日期",
+            onDismiss = { pickingSmsStart = false },
+            onConfirm = { picked ->
+                smsCustomStart = picked
+                pickingSmsStart = false
+            }
+        )
+    }
+
+    if (pickingSmsEnd) {
+        LedgerSingleDatePickerDialog(
+            initialDate = smsCustomEnd,
+            title = "选择短信扫描结束日期",
+            onDismiss = { pickingSmsEnd = false },
+            onConfirm = { picked ->
+                smsCustomEnd = picked
+                pickingSmsEnd = false
+            }
+        )
     }
 }

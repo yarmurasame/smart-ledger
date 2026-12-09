@@ -1,6 +1,6 @@
 {
-  "versionCode": 4,
-  "versionName": "1.2.1",
-  "apkUrl": "https://github.com/yarmurasame/smart-ledger/releases/download/v1.2.1/smart-ledger-v1.2.1-debug.apk",
-  "releaseNotes": "1. 新增星记账高清自适应桌面图标\n2. 修复农行信用卡短信把「可用余额」误当成支出的问题，精准按消费金额与原币折算\n3. 自动忽略信用卡返现/刷卡金短信，兼容「您7898的信用卡」尾号识别\n4. 设置页新增「清理旧短信误采记录并重扫近90天」一键修复按钮\n5. 内置默认更新源 yarmurasame/smart-ledger，后续新版本支持 App 内自动检测下载安装"
+  "versionCode": 5,
+  "versionName": "1.3.0",
+  "apkUrl": "https://github.com/yarmurasame/smart-ledger/releases/download/v1.3.0/smart-ledger-v1.3.0-debug.apk",
+  "releaseNotes": "1. 短信扫描支持自选历史范围（近30天/90天/180天/1年/全部历史/自定义起止日期）\n2. 退还/退款/退回类记录不再计入支出（覆盖账单导入、农行短信与微信/支付宝通知）\n3. 流水详情中已屏蔽的收款对象自动显示「取消屏蔽」，一键移除规则并恢复计入统计\n4. 流水与统计全面支持精确到单日及自定义日期范围筛选（含快捷预设与日均支出）\n5. 疑似重复账单不再直接删除，改为进入「待确认重复」列表由你对比决定保留或忽略"
 }

@@ -185,6 +185,7 @@ object BillImportParser {
         }
 
         val timeIdx = headers.indexOfFirst { it.contains("交易时间") }
+        val txTypeIdx = headers.indexOfFirst { it.contains("交易类型") || it.contains("交易分类") }
         val partyIdx = headers.indexOfFirst { it.contains("交易对方") }
         val itemIdx = headers.indexOfFirst { it.contains("商品") }
         val directionIdx = headers.indexOfFirst { it.contains("收/支") || it == "收支" }
@@ -195,6 +196,13 @@ object BillImportParser {
 
         if (timeIdx < 0 || amountIdx < 0) return emptyList()
 
+        val skipStatusKeywords = listOf(
+            "已全额退款", "已退款", "交易关闭", "已撤销", "已退还", "对方已退还", "已退回", "支付失败", "已关闭"
+        )
+        val refundKeywords = listOf(
+            "退还", "退款", "退回", "原路退回", "返还", "退货", "退费", "退票", "冲正", "撤销"
+        )
+
         val result = mutableListOf<ParsedTransaction>()
         for (i in (headerIndex + 1) until rows.size) {
             val row = rows[i]
@@ -204,27 +212,35 @@ object BillImportParser {
             val rawAmount = row.getOrNull(amountIdx)?.trim().orEmpty()
             val direction = row.getOrNull(directionIdx)?.trim().orEmpty()
             val status = row.getOrNull(statusIdx)?.trim().orEmpty()
+            val txTypeCol = row.getOrNull(txTypeIdx)?.trim().orEmpty()
+            val counterpartyRaw = row.getOrNull(partyIdx)?.trim().orEmpty()
+            val goods = row.getOrNull(itemIdx)?.trim().orEmpty().takeIf { it != "/" }.orEmpty()
+            val remark = row.getOrNull(remarkIdx)?.trim().orEmpty().takeIf { it != "/" }.orEmpty()
 
             if (rawTime.isBlank() || rawAmount.isBlank()) continue
-            if (status.contains("已全额退款") || status.contains("交易关闭") || status.contains("已撤销")) {
+            if (skipStatusKeywords.any { status.contains(it) }) {
                 continue
             }
 
+            val refundProbeText = "$direction $status $txTypeCol $goods $remark"
+            val isRefundRow = refundKeywords.any { refundProbeText.contains(it) }
+
             val type = when {
-                direction.contains("支出") -> TransactionType.EXPENSE
                 direction.contains("收入") -> TransactionType.INCOME
-                direction.contains("不计收支") || direction == "/" -> TransactionType.TRANSFER
-                else -> TransactionType.EXPENSE
+                direction.contains("不计收支") || direction == "/" || direction.isBlank() -> TransactionType.TRANSFER
+                direction.contains("支出") || direction.contains("付款") -> {
+                    // 退还/退款类记录绝不算进支出
+                    if (isRefundRow) TransactionType.TRANSFER else TransactionType.EXPENSE
+                }
+                else -> TransactionType.TRANSFER
             }
 
-            // 默认只导入支出与收入（“不计收支”如余额宝转入不作为支出）
+            // 默认只导入有效支出与收入（“不计收支”及退还/退款不作为支出）
             if (type == TransactionType.TRANSFER) continue
 
             val amountCents = AmountParser.parseToCents(rawAmount) ?: continue
             val timestamp = parseTimestamp(rawTime) ?: continue
-            val counterparty = row.getOrNull(partyIdx)?.trim().orEmpty().ifBlank { "未知商户" }
-            val goods = row.getOrNull(itemIdx)?.trim().orEmpty().takeIf { it != "/" }.orEmpty()
-            val remark = row.getOrNull(remarkIdx)?.trim().orEmpty().takeIf { it != "/" }.orEmpty()
+            val counterparty = counterpartyRaw.ifBlank { "未知商户" }
             val payMethod = row.getOrNull(payMethodIdx)?.trim().orEmpty().takeIf { it != "/" }
             val combinedNote = listOf(goods, remark).filter { it.isNotBlank() }.distinct().joinToString(" · ")
 

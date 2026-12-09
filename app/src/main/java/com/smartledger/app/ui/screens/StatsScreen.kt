@@ -54,7 +54,10 @@ import androidx.compose.ui.unit.dp
 import com.smartledger.app.data.model.TransactionType
 import com.smartledger.app.domain.parser.AmountParser
 import com.smartledger.app.ui.CategoryStat
+import com.smartledger.app.ui.DateScopeMode
 import com.smartledger.app.ui.LedgerUiState
+import com.smartledger.app.ui.components.LedgerDateRangeDialog
+import com.smartledger.app.ui.components.LedgerSingleDatePickerDialog
 import com.smartledger.app.ui.timestampToYearMonth
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -63,17 +66,22 @@ import java.util.Locale
 import kotlin.math.abs
 
 private enum class StatsMode(val label: String) {
-    SINGLE_MONTH("单月统计"),
+    SINGLE_MONTH("当前范围统计"),
     MULTI_MONTH("多月汇总 & 月均")
 }
 
 @Composable
 fun StatsScreen(
     state: LedgerUiState,
+    onSetDateScopeMode: (DateScopeMode) -> Unit,
+    onSelectSingleDate: (String) -> Unit,
+    onSelectDateRange: (String, String) -> Unit,
     onSaveBudget: (Long, Int) -> Unit,
     onJumpToMonth: (String) -> Unit
 ) {
     var statsMode by remember { mutableStateOf(StatsMode.SINGLE_MONTH) }
+    var showSingleDatePicker by remember { mutableStateOf(false) }
+    var showDateRangeDialog by remember { mutableStateOf(false) }
 
     // 候选月份列表：最近 12 个月 ∪ 数据库已有记录的全部月份，按时间倒序去重
     val candidateMonths = remember(state.monthlySummaries, state.yearMonth) {
@@ -145,16 +153,56 @@ fun StatsScreen(
                 )
             }
         } else {
-            // 单月收支与实际支出总览
+            // 统计页同样支持快捷切换 按月 / 按单日 / 日期范围
             item {
-                SingleMonthNetOverviewCard(state = state)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    DateScopeMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = state.dateScope.mode == mode,
+                            onClick = {
+                                onSetDateScopeMode(mode)
+                                when (mode) {
+                                    DateScopeMode.MONTH -> Unit
+                                    DateScopeMode.SINGLE_DAY -> showSingleDatePicker = true
+                                    DateScopeMode.DATE_RANGE -> showDateRangeDialog = true
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            label = {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(mode.label, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+
+            // 当前范围收支与实际支出总览
+            item {
+                SingleMonthNetOverviewCard(
+                    state = state,
+                    onPickDateOrRange = {
+                        when (state.dateScope.mode) {
+                            DateScopeMode.SINGLE_DAY -> showSingleDatePicker = true
+                            DateScopeMode.DATE_RANGE -> showDateRangeDialog = true
+                            DateScopeMode.MONTH -> showDateRangeDialog = true
+                        }
+                    }
+                )
             }
 
             item {
                 Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(
-                            text = "${state.yearMonth} 消费分类占比",
+                            text = "${state.periodLabel} 消费分类占比",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -167,7 +215,7 @@ fun StatsScreen(
 
                         if (state.categoryStats.isEmpty()) {
                             Text(
-                                text = "本月暂无有效支出数据",
+                                text = "当前所选时间范围内暂无有效支出数据",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -313,21 +361,64 @@ fun StatsScreen(
 
         item { Spacer(modifier = Modifier.height(24.dp)) }
     }
+
+    if (showSingleDatePicker) {
+        LedgerSingleDatePickerDialog(
+            initialDate = state.dateScope.singleDate,
+            title = "选择统计日期",
+            onDismiss = { showSingleDatePicker = false },
+            onConfirm = { picked ->
+                onSelectSingleDate(picked)
+                showSingleDatePicker = false
+            }
+        )
+    }
+
+    if (showDateRangeDialog) {
+        LedgerDateRangeDialog(
+            initialStartDate = state.dateScope.startDate,
+            initialEndDate = state.dateScope.endDate,
+            title = "选择统计日期范围",
+            onDismiss = { showDateRangeDialog = false },
+            onConfirm = { start, end ->
+                onSelectDateRange(start, end)
+                showDateRangeDialog = false
+            }
+        )
+    }
 }
 
 @Composable
-private fun SingleMonthNetOverviewCard(state: LedgerUiState) {
+private fun SingleMonthNetOverviewCard(
+    state: LedgerUiState,
+    onPickDateOrRange: () -> Unit
+) {
+    val dailyAvgCents = if (state.periodDayCount > 0) state.monthValidExpenseCents / state.periodDayCount else 0L
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onPickDateOrRange),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(
-                text = "${state.yearMonth} 收支与实际支出",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${state.periodLabel} 收支与实际支出",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "点此改范围",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -356,7 +447,11 @@ private fun SingleMonthNetOverviewCard(state: LedgerUiState) {
                 )
             }
             Text(
-                text = "实际支出 = 有效支出 − 有效收入（可用于冲抵报销、退款、AA 收款等收入）",
+                text = if (state.periodDayCount > 1) {
+                    "共 ${state.periodDayCount} 天 · 日均支出 ¥${AmountParser.formatCents(dailyAvgCents)} · 实际支出 = 有效支出 − 有效收入"
+                } else {
+                    "实际支出 = 有效支出 − 有效收入（可用于冲抵报销、退款、AA 收款等收入）"
+                },
                 style = MaterialTheme.typography.labelSmall
             )
         }
@@ -374,7 +469,7 @@ private fun MonthIncomeBreakdownCard(state: LedgerUiState) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${state.yearMonth} 收入明细 (${state.monthIncomeTransactions.size}笔)",
+                    text = "${state.periodLabel} 收入明细 (${state.monthIncomeTransactions.size}笔)",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )

@@ -352,6 +352,58 @@ class ParserAndExclusionTest {
         )
     }
 
+    @Test
+    fun ignoreRefundAndReturnAcrossAllParsers() {
+        val rates = ExchangeRatesSnapshot(usdToCny = 7.20, jpyToCny = 0.048, myrToCny = 1.62)
+
+        // 1. 农行信用卡退还/退回短信不应算进支出
+        assertNull(
+            CreditCardSmsParser.parse(
+                sender = "1069095599",
+                body = "【中国农业银行】您7898的信用卡(附属卡)12月8日消费退还9.20马来西亚林吉特，可用余额5380.73美元。",
+                ratesSnapshot = rates
+            )
+        )
+        assertNull(
+            CreditCardSmsParser.parse(
+                sender = "95599",
+                body = "【中国农业银行】您尾号7898的信用卡12月9日入账退回50.00元。",
+                ratesSnapshot = rates
+            )
+        )
+
+        // 2. 微信/支付宝退还通知不应算进支出
+        assertNull(
+            NotificationParser.parse(
+                packageName = "com.tencent.mm",
+                title = "微信支付",
+                content = "商户已退还您¥39.90，已原路退回至零钱"
+            )
+        )
+        assertNull(
+            NotificationParser.parse(
+                packageName = "com.eg.android.AlipayGphone",
+                title = "支付宝",
+                content = "退款到账¥128.00，已退回银行卡"
+            )
+        )
+
+        // 3. 账单 CSV/Excel 中的退还、已退还、对方已退还均不计入支出
+        val csv = """
+            支付宝交易记录明细
+            交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态
+            2026-10-05 12:00:00,日用百货,哔哩哔哩会员购,毛绒娃娃,支出,10.00,账户余额,交易成功
+            2026-10-05 12:05:00,退款,哔哩哔哩会员购,退还押金,支出,10.00,账户余额,已退还
+            2026-10-05 12:08:00,商户消费,某商家,商品退还,支出,25.00,余额宝,支付成功
+            2026-10-05 12:10:00,商户消费,某商家,退回差价,其他,15.00,余额宝,对方已退还
+        """.trimIndent()
+        val parsed = BillImportParser.parseCsvText(csv, "支付宝账单.csv")
+        assertEquals(1, parsed.size)
+        assertEquals("哔哩哔哩会员购", parsed[0].counterparty)
+        assertEquals(1000L, parsed[0].amountCents)
+        assertEquals(TransactionType.EXPENSE, parsed[0].type)
+    }
+
     private fun buildSampleWeChatXlsx(): ByteArray {
         val sharedStringsXml = """
             <?xml version="1.0" encoding="UTF-8" standalone="yes"?>

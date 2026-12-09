@@ -8,6 +8,7 @@ import androidx.room.Query
 import androidx.room.Update
 import com.smartledger.app.data.model.BudgetEntity
 import com.smartledger.app.data.model.ExclusionRuleEntity
+import com.smartledger.app.data.model.PendingDuplicateEntity
 import com.smartledger.app.data.model.TransactionEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -48,6 +49,30 @@ interface TransactionDao {
         counterparty: String,
         sourceName: String
     ): Int
+
+    @Query(
+        """
+        SELECT * FROM transactions
+        WHERE amountCents = :amountCents
+          AND ABS(timestamp - :timestamp) <= :windowMs
+          AND (counterparty = :counterparty OR source = :sourceName)
+        ORDER BY ABS(timestamp - :timestamp) ASC
+        LIMIT 1
+        """
+    )
+    suspend fun findNearDuplicate(
+        amountCents: Long,
+        timestamp: Long,
+        windowMs: Long,
+        counterparty: String,
+        sourceName: String
+    ): TransactionEntity?
+
+    @Query("SELECT * FROM transactions WHERE dedupKey = :dedupKey LIMIT 1")
+    suspend fun findByDedupKey(dedupKey: String): TransactionEntity?
+
+    @Query("SELECT * FROM transactions WHERE id = :id LIMIT 1")
+    suspend fun findById(id: Long): TransactionEntity?
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(entity: TransactionEntity): Long
@@ -96,4 +121,40 @@ interface BudgetDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(budget: BudgetEntity)
+}
+
+@Dao
+interface PendingDuplicateDao {
+    @Query("SELECT * FROM pending_duplicates ORDER BY createdAt DESC, id DESC")
+    fun observeAll(): Flow<List<PendingDuplicateEntity>>
+
+    @Query("SELECT * FROM pending_duplicates ORDER BY createdAt DESC, id DESC")
+    suspend fun getAllOnce(): List<PendingDuplicateEntity>
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM pending_duplicates
+        WHERE amountCents = :amountCents
+          AND timestamp = :timestamp
+          AND counterparty = :counterparty
+          AND source = :sourceName
+          AND rawText = :rawText
+        """
+    )
+    suspend fun countMatchingPending(
+        amountCents: Long,
+        timestamp: Long,
+        counterparty: String,
+        sourceName: String,
+        rawText: String
+    ): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: PendingDuplicateEntity): Long
+
+    @Delete
+    suspend fun delete(entity: PendingDuplicateEntity)
+
+    @Query("DELETE FROM pending_duplicates")
+    suspend fun deleteAll(): Int
 }

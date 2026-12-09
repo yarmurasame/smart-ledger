@@ -24,6 +24,8 @@ import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -142,7 +144,19 @@ private fun SmartLedgerRoot(viewModel: LedgerViewModel) {
                     NavigationBarItem(
                         selected = currentTab == index,
                         onClick = { currentTab = index },
-                        icon = { Icon(icon, contentDescription = label) },
+                        icon = {
+                            if (index == 0 && uiState.pendingDuplicates.isNotEmpty()) {
+                                BadgedBox(
+                                    badge = {
+                                        Badge { Text(uiState.pendingDuplicates.size.toString()) }
+                                    }
+                                ) {
+                                    Icon(icon, contentDescription = label)
+                                }
+                            } else {
+                                Icon(icon, contentDescription = label)
+                            }
+                        },
                         label = { Text(label) }
                     )
                 }
@@ -154,8 +168,11 @@ private fun SmartLedgerRoot(viewModel: LedgerViewModel) {
                 0 -> TransactionsScreen(
                     state = uiState,
                     exchangeRates = exchangeRateState.snapshot,
-                    onShiftMonth = viewModel::shiftMonth,
+                    onSetDateScopeMode = viewModel::setDateScopeMode,
+                    onShiftPeriod = viewModel::shiftPeriod,
                     onSelectMonth = viewModel::selectMonth,
+                    onSelectSingleDate = viewModel::selectSingleDate,
+                    onSelectDateRange = viewModel::selectDateRange,
                     onSearchChange = viewModel::updateSearchQuery,
                     onTypeFilterChange = viewModel::updateTypeFilter,
                     onToggleSourceFilter = viewModel::toggleSourceFilter,
@@ -166,12 +183,20 @@ private fun SmartLedgerRoot(viewModel: LedgerViewModel) {
                     onAddManual = viewModel::addManualTransaction,
                     onToggleExcluded = viewModel::toggleTransactionExcluded,
                     onExcludeCounterpartyRule = viewModel::excludeCounterpartyByRule,
+                    onUnblockCounterpartyRule = viewModel::unblockCounterpartyByRule,
                     onUpdateCategory = viewModel::updateTransactionCategory,
-                    onDelete = viewModel::deleteTransaction
+                    onDelete = viewModel::deleteTransaction,
+                    onApprovePendingDuplicate = viewModel::approvePendingDuplicate,
+                    onDismissPendingDuplicate = viewModel::dismissPendingDuplicate,
+                    onApproveAllPendingDuplicates = viewModel::approveAllPendingDuplicates,
+                    onDismissAllPendingDuplicates = viewModel::dismissAllPendingDuplicates
                 )
 
                 1 -> StatsScreen(
                     state = uiState,
+                    onSetDateScopeMode = viewModel::setDateScopeMode,
+                    onSelectSingleDate = viewModel::selectSingleDate,
+                    onSelectDateRange = viewModel::selectDateRange,
                     onSaveBudget = viewModel::saveBudget,
                     onJumpToMonth = { ym ->
                         viewModel.selectMonth(ym)
@@ -201,8 +226,12 @@ private fun SmartLedgerRoot(viewModel: LedgerViewModel) {
                         }.toTypedArray()
                         smsPermissionLauncher.launch(perms)
                     },
-                    onScanRecentSms = { viewModel.scanRecentSms(context, 30) },
-                    onResetAndRescanSms = { viewModel.resetAndRescanSms(context, 90) },
+                    onScanSmsRange = { start, end, label ->
+                        viewModel.scanSmsRange(context, start, end, label)
+                    },
+                    onResetAndRescanSmsRange = { start, end, label ->
+                        viewModel.resetAndRescanSmsRange(context, start, end, label)
+                    },
                     onPickBillFile = {
                         billFileLauncher.launch(
                             arrayOf(

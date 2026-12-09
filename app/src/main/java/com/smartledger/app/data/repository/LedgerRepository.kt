@@ -2,15 +2,18 @@ package com.smartledger.app.data.repository
 
 import com.smartledger.app.data.local.BudgetDao
 import com.smartledger.app.data.local.ExclusionRuleDao
+import com.smartledger.app.data.local.PendingDuplicateDao
 import com.smartledger.app.data.local.TransactionDao
 import com.smartledger.app.data.model.BudgetEntity
 import com.smartledger.app.data.model.ExclusionAction
 import com.smartledger.app.data.model.ExclusionMatchType
 import com.smartledger.app.data.model.ExclusionRuleEntity
 import com.smartledger.app.data.model.ExpenseCategory
+import com.smartledger.app.data.model.PendingDuplicateEntity
 import com.smartledger.app.data.model.TransactionEntity
 import com.smartledger.app.data.model.TransactionSource
 import com.smartledger.app.data.model.TransactionType
+import com.smartledger.app.domain.parser.AmountParser
 import com.smartledger.app.domain.parser.BillImportParser
 import com.smartledger.app.domain.parser.CategoryClassifier
 import com.smartledger.app.domain.parser.DedupKeyGenerator
@@ -18,11 +21,15 @@ import com.smartledger.app.domain.parser.ExclusionMatcher
 import com.smartledger.app.domain.parser.ParsedTransaction
 import kotlinx.coroutines.flow.Flow
 import java.io.InputStream
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 enum class IngestStatus {
     INSERTED,
     INSERTED_EXCLUDED,
+    PENDING_DUPLICATE,
     SKIPPED_DUPLICATE,
     DROPPED_BY_RULE
 }
@@ -31,6 +38,7 @@ data class ImportSummary(
     val totalParsed: Int = 0,
     val inserted: Int = 0,
     val markedExcluded: Int = 0,
+    val pendingDuplicate: Int = 0,
     val skippedDuplicate: Int = 0,
     val droppedByRule: Int = 0
 )
@@ -47,6 +55,7 @@ class LedgerRepository(
     private val transactionDao: TransactionDao,
     private val exclusionRuleDao: ExclusionRuleDao,
     private val budgetDao: BudgetDao,
+    private val pendingDuplicateDao: PendingDuplicateDao,
     private val onBudgetAlert: (BudgetAlertInfo) -> Unit = {}
 ) {
     fun observeAllTransactions(): Flow<List<TransactionEntity>> = transactionDao.observeAll()
@@ -54,6 +63,8 @@ class LedgerRepository(
     fun observeExclusionRules(): Flow<List<ExclusionRuleEntity>> = exclusionRuleDao.observeAll()
 
     fun observeBudget(yearMonth: String): Flow<BudgetEntity?> = budgetDao.observeBudget(yearMonth)
+
+    fun observePendingDuplicates(): Flow<List<PendingDuplicateEntity>> = pendingDuplicateDao.observeAll()
 
     suspend fun ingestParsed(
         parsed: ParsedTransaction,
@@ -70,24 +81,30 @@ class LedgerRepository(
             return IngestStatus.DROPPED_BY_RULE
         }
 
-        // 跨渠道近似防重：同金额在 3 分钟内若已有记录（如通知栏已抓到，后续又导入账单），避免重复入账
-        val nearDupCount = transactionDao.countNearDuplicates(
-            amountCents = parsed.amountCents,
-            timestamp = parsed.timestamp,
-            windowMs = 180_000L,
-            counterparty = parsed.counterparty,
-            sourceName = parsed.source.name
-        )
-        if (nearDupCount > 0) {
-            return IngestStatus.SKIPPED_DUPLICATE
-        }
-
         val dedupKey = DedupKeyGenerator.generate(
             source = parsed.source,
             amountCents = parsed.amountCents,
             counterparty = parsed.counterparty,
             timestampMs = parsed.timestamp
         )
+
+        val existingExact = transactionDao.findByDedupKey(dedupKey)
+        val existingNear = existingExact ?: transactionDao.findNearDuplicate(
+            amountCents = parsed.amountCents,
+            timestamp = parsed.timestamp,
+            windowMs = 180_000L,
+            counterparty = parsed.counterparty,
+            sourceName = parsed.source.name
+        )
+
+        if (existingNear != null) {
+            val reason = if (existingExact != null) {
+                "与已有记录完全相同（同分钟同商户同金额）"
+            } else {
+                "3分钟内同金额相近记录（可能是跨渠道重复或连续多笔相同消费）"
+            }
+            return enqueuePendingDuplicate(parsed, dedupKey, existingNear, reason)
+        }
 
         val isExcluded = matchedRule != null
         val excludedReason = matchedRule?.let { "规则排除：${it.pattern}" }
@@ -110,7 +127,13 @@ class LedgerRepository(
 
         val insertedId = transactionDao.insertIgnore(entity)
         if (insertedId == -1L) {
-            return IngestStatus.SKIPPED_DUPLICATE
+            val fallbackExisting = transactionDao.findByDedupKey(dedupKey)
+            return enqueuePendingDuplicate(
+                parsed = parsed,
+                dedupKey = dedupKey,
+                existing = fallbackExisting,
+                reason = "与已有记录防重键冲突"
+            )
         }
 
         if (checkBudget && !isExcluded && parsed.type == TransactionType.EXPENSE) {
@@ -118,6 +141,115 @@ class LedgerRepository(
         }
 
         return if (isExcluded) IngestStatus.INSERTED_EXCLUDED else IngestStatus.INSERTED
+    }
+
+    private suspend fun enqueuePendingDuplicate(
+        parsed: ParsedTransaction,
+        dedupKey: String,
+        existing: TransactionEntity?,
+        reason: String
+    ): IngestStatus {
+        val alreadyQueued = pendingDuplicateDao.countMatchingPending(
+            amountCents = parsed.amountCents,
+            timestamp = parsed.timestamp,
+            counterparty = parsed.counterparty,
+            sourceName = parsed.source.name,
+            rawText = parsed.rawText
+        )
+        if (alreadyQueued > 0) {
+            return IngestStatus.SKIPPED_DUPLICATE
+        }
+
+        val summary = if (existing != null) {
+            val timeFmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA)
+            buildString {
+                append(timeFmt.format(Date(existing.timestamp)))
+                append(" · ")
+                append(existing.counterparty)
+                append(" · ¥")
+                append(AmountParser.formatCents(existing.amountCents))
+                append(" · ")
+                append(existing.source.displayName)
+                if (existing.note.isNotBlank()) {
+                    append("\n备注：")
+                    append(existing.note)
+                }
+            }
+        } else {
+            "库中存在相近交易记录"
+        }
+
+        pendingDuplicateDao.insert(
+            PendingDuplicateEntity(
+                amountCents = parsed.amountCents,
+                type = parsed.type,
+                source = parsed.source,
+                counterparty = parsed.counterparty,
+                category = parsed.category ?: CategoryClassifier.classify(parsed.counterparty, parsed.note),
+                cardLast4 = parsed.cardLast4,
+                bankName = parsed.bankName,
+                note = parsed.note,
+                rawText = parsed.rawText,
+                timestamp = parsed.timestamp,
+                dedupKey = dedupKey,
+                existingTransactionId = existing?.id,
+                existingSummary = summary,
+                duplicateReason = reason
+            )
+        )
+        return IngestStatus.PENDING_DUPLICATE
+    }
+
+    suspend fun approvePendingDuplicate(item: PendingDuplicateEntity): Boolean {
+        val enabledRules = exclusionRuleDao.getEnabledRules()
+        val matchedRule = ExclusionMatcher.findMatchingRule(
+            counterparty = item.counterparty,
+            rules = enabledRules,
+            note = item.note
+        )
+        val isExcluded = matchedRule != null
+        val excludedReason = matchedRule?.let { "规则排除：${it.pattern}" }
+        val uniqueKey = "${item.dedupKey}#keep_${item.id}_${System.nanoTime()}"
+
+        val insertedId = transactionDao.insertIgnore(
+            TransactionEntity(
+                amountCents = item.amountCents,
+                type = item.type,
+                source = item.source,
+                counterparty = item.counterparty,
+                category = item.category,
+                cardLast4 = item.cardLast4,
+                bankName = item.bankName,
+                note = item.note,
+                rawText = item.rawText,
+                timestamp = item.timestamp,
+                dedupKey = uniqueKey,
+                isExcluded = isExcluded,
+                excludedReason = excludedReason
+            )
+        )
+        pendingDuplicateDao.delete(item)
+        if (insertedId != -1L && !isExcluded && item.type == TransactionType.EXPENSE) {
+            evaluateBudgetAlert(item.timestamp)
+        }
+        return insertedId != -1L
+    }
+
+    suspend fun dismissPendingDuplicate(item: PendingDuplicateEntity) {
+        pendingDuplicateDao.delete(item)
+    }
+
+    suspend fun approveAllPendingDuplicates(): Int {
+        val list = pendingDuplicateDao.getAllOnce()
+        var kept = 0
+        for (item in list) {
+            if (approvePendingDuplicate(item)) kept++
+        }
+        return kept
+    }
+
+    suspend fun dismissAllPendingDuplicates(): Int {
+        return pendingDuplicateDao.deleteAll()
     }
 
     suspend fun addManualTransaction(
@@ -151,6 +283,7 @@ class LedgerRepository(
         val parsedList = BillImportParser.parseStream(fileName, inputStream, password)
         var inserted = 0
         var markedExcluded = 0
+        var pendingDuplicate = 0
         var skippedDuplicate = 0
         var droppedByRule = 0
 
@@ -161,6 +294,7 @@ class LedgerRepository(
                     inserted++
                     markedExcluded++
                 }
+                IngestStatus.PENDING_DUPLICATE -> pendingDuplicate++
                 IngestStatus.SKIPPED_DUPLICATE -> skippedDuplicate++
                 IngestStatus.DROPPED_BY_RULE -> droppedByRule++
             }
@@ -174,6 +308,7 @@ class LedgerRepository(
             totalParsed = parsedList.size,
             inserted = inserted,
             markedExcluded = markedExcluded,
+            pendingDuplicate = pendingDuplicate,
             skippedDuplicate = skippedDuplicate,
             droppedByRule = droppedByRule
         )
@@ -232,6 +367,22 @@ class LedgerRepository(
         if (reapplyHistory) {
             reapplyExclusionRulesToHistory()
         }
+    }
+
+    /**
+     * 取消屏蔽某个收款对象：删除所有命中该交易的启用排除规则，并重算历史流水恢复计入统计。
+     */
+    suspend fun unblockCounterparty(counterparty: String, note: String = ""): Int {
+        val enabledRules = exclusionRuleDao.getEnabledRules()
+        val matchedRules = enabledRules.filter { rule ->
+            ExclusionMatcher.findMatchingRule(counterparty, listOf(rule), note) != null
+        }
+        if (matchedRules.isEmpty()) return 0
+        for (rule in matchedRules) {
+            exclusionRuleDao.delete(rule)
+        }
+        reapplyExclusionRulesToHistory()
+        return matchedRules.size
     }
 
     /**

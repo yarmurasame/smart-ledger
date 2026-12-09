@@ -20,20 +20,25 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -58,17 +63,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.smartledger.app.data.model.ExclusionRuleEntity
 import com.smartledger.app.data.model.ExpenseCategory
+import com.smartledger.app.data.model.PendingDuplicateEntity
 import com.smartledger.app.data.model.TransactionEntity
 import com.smartledger.app.data.model.TransactionType
 import com.smartledger.app.domain.currency.CurrencyCode
 import com.smartledger.app.domain.currency.ExchangeRateManager
 import com.smartledger.app.domain.currency.ExchangeRatesSnapshot
 import com.smartledger.app.domain.parser.AmountParser
+import com.smartledger.app.domain.parser.ExclusionMatcher
+import com.smartledger.app.ui.DateScopeMode
 import com.smartledger.app.ui.LedgerUiState
 import com.smartledger.app.ui.MonthlySummary
 import com.smartledger.app.ui.SourceFilter
 import com.smartledger.app.ui.TypeFilter
+import com.smartledger.app.ui.components.LedgerDateRangeDialog
+import com.smartledger.app.ui.components.LedgerSingleDatePickerDialog
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -78,8 +89,11 @@ import kotlin.math.abs
 fun TransactionsScreen(
     state: LedgerUiState,
     exchangeRates: ExchangeRatesSnapshot,
-    onShiftMonth: (Int) -> Unit,
+    onSetDateScopeMode: (DateScopeMode) -> Unit,
+    onShiftPeriod: (Int) -> Unit,
     onSelectMonth: (String) -> Unit,
+    onSelectSingleDate: (String) -> Unit,
+    onSelectDateRange: (String, String) -> Unit,
     onSearchChange: (String) -> Unit,
     onTypeFilterChange: (TypeFilter) -> Unit,
     onToggleSourceFilter: (SourceFilter) -> Unit,
@@ -90,12 +104,24 @@ fun TransactionsScreen(
     onAddManual: (Double, CurrencyCode, String, ExpenseCategory, TransactionType, String) -> Unit,
     onToggleExcluded: (TransactionEntity) -> Unit,
     onExcludeCounterpartyRule: (String) -> Unit,
+    onUnblockCounterpartyRule: (TransactionEntity) -> Unit,
     onUpdateCategory: (TransactionEntity, ExpenseCategory) -> Unit,
-    onDelete: (TransactionEntity) -> Unit
+    onDelete: (TransactionEntity) -> Unit,
+    onApprovePendingDuplicate: (PendingDuplicateEntity) -> Unit,
+    onDismissPendingDuplicate: (PendingDuplicateEntity) -> Unit,
+    onApproveAllPendingDuplicates: () -> Unit,
+    onDismissAllPendingDuplicates: () -> Unit
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
     var showYearCalendarDialog by remember { mutableStateOf(false) }
-    var selectedTx by remember { mutableStateOf<TransactionEntity?>(null) }
+    var showSingleDatePicker by remember { mutableStateOf(false) }
+    var showDateRangeDialog by remember { mutableStateOf(false) }
+    var showPendingDuplicatesDialog by remember { mutableStateOf(false) }
+    var selectedTxId by remember { mutableStateOf<Long?>(null) }
+
+    val selectedTx = remember(selectedTxId, state.allTransactions) {
+        selectedTxId?.let { id -> state.allTransactions.firstOrNull { it.id == id } }
+    }
 
     val hasActiveFilters = state.filter.searchQuery.isNotBlank() ||
         state.filter.typeFilter != TypeFilter.ALL ||
@@ -112,15 +138,69 @@ fun TransactionsScreen(
         ) {
             item {
                 Spacer(modifier = Modifier.height(8.dp))
-                MonthSummaryCard(
+                PeriodSummaryCard(
                     state = state,
-                    onShiftMonth = onShiftMonth,
-                    onOpenYearCalendar = { showYearCalendarDialog = true },
+                    onSetDateScopeMode = { mode ->
+                        onSetDateScopeMode(mode)
+                        when (mode) {
+                            DateScopeMode.MONTH -> Unit
+                            DateScopeMode.SINGLE_DAY -> showSingleDatePicker = true
+                            DateScopeMode.DATE_RANGE -> showDateRangeDialog = true
+                        }
+                    },
+                    onShiftPeriod = onShiftPeriod,
+                    onOpenPeriodPicker = {
+                        when (state.dateScope.mode) {
+                            DateScopeMode.MONTH -> showYearCalendarDialog = true
+                            DateScopeMode.SINGLE_DAY -> showSingleDatePicker = true
+                            DateScopeMode.DATE_RANGE -> showDateRangeDialog = true
+                        }
+                    },
                     onQuickViewIncome = {
                         val next = if (state.filter.typeFilter == TypeFilter.INCOME) TypeFilter.ALL else TypeFilter.INCOME
                         onTypeFilterChange(next)
                     }
                 )
+            }
+
+            if (state.pendingDuplicates.isNotEmpty()) {
+                item {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showPendingDuplicatesDialog = true },
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFFFFA000).copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, Color(0xFFFFA000))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.WarningAmber,
+                                contentDescription = null,
+                                tint = Color(0xFFFFB300)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "发现 ${state.pendingDuplicates.size} 笔疑似重复账单，待你判断",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "未自动删除，点此对比原记录并决定保留或忽略",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(Icons.Default.ChevronRight, contentDescription = null)
+                        }
+                    }
+                }
             }
 
             item {
@@ -275,7 +355,7 @@ fun TransactionsScreen(
                 items(state.filteredTransactions, key = { it.id }) { tx ->
                     TransactionRowCard(
                         tx = tx,
-                        onClick = { selectedTx = tx }
+                        onClick = { selectedTxId = tx.id }
                     )
                 }
             }
@@ -305,6 +385,48 @@ fun TransactionsScreen(
         )
     }
 
+    if (showSingleDatePicker) {
+        LedgerSingleDatePickerDialog(
+            initialDate = state.dateScope.singleDate,
+            title = "选择查看日期",
+            onDismiss = { showSingleDatePicker = false },
+            onConfirm = { picked ->
+                onSelectSingleDate(picked)
+                showSingleDatePicker = false
+            }
+        )
+    }
+
+    if (showDateRangeDialog) {
+        LedgerDateRangeDialog(
+            initialStartDate = state.dateScope.startDate,
+            initialEndDate = state.dateScope.endDate,
+            title = "选择流水日期范围",
+            onDismiss = { showDateRangeDialog = false },
+            onConfirm = { start, end ->
+                onSelectDateRange(start, end)
+                showDateRangeDialog = false
+            }
+        )
+    }
+
+    if (showPendingDuplicatesDialog) {
+        PendingDuplicatesReviewDialog(
+            items = state.pendingDuplicates,
+            onDismiss = { showPendingDuplicatesDialog = false },
+            onApprove = onApprovePendingDuplicate,
+            onDismissItem = onDismissPendingDuplicate,
+            onApproveAll = {
+                onApproveAllPendingDuplicates()
+                showPendingDuplicatesDialog = false
+            },
+            onDismissAll = {
+                onDismissAllPendingDuplicates()
+                showPendingDuplicatesDialog = false
+            }
+        )
+    }
+
     if (showAddDialog) {
         AddManualTransactionDialog(
             exchangeRates = exchangeRates,
@@ -319,52 +441,102 @@ fun TransactionsScreen(
     selectedTx?.let { tx ->
         TransactionDetailDialog(
             tx = tx,
-            onDismiss = { selectedTx = null },
+            exclusionRules = state.exclusionRules,
+            onDismiss = { selectedTxId = null },
             onToggleExcluded = {
                 onToggleExcluded(tx)
-                selectedTx = null
             },
             onExcludeCounterpartyRule = {
                 onExcludeCounterpartyRule(tx.counterparty)
-                selectedTx = null
+            },
+            onUnblockCounterpartyRule = {
+                onUnblockCounterpartyRule(tx)
             },
             onUpdateCategory = { newCat ->
                 onUpdateCategory(tx, newCat)
-                selectedTx = tx.copy(category = newCat)
             },
             onDelete = {
                 onDelete(tx)
-                selectedTx = null
+                selectedTxId = null
             }
         )
     }
 }
 
 @Composable
-private fun MonthSummaryCard(
+private fun PeriodSummaryCard(
     state: LedgerUiState,
-    onShiftMonth: (Int) -> Unit,
-    onOpenYearCalendar: () -> Unit,
+    onSetDateScopeMode: (DateScopeMode) -> Unit,
+    onShiftPeriod: (Int) -> Unit,
+    onOpenPeriodPicker: () -> Unit,
     onQuickViewIncome: () -> Unit
 ) {
+    val scope = state.dateScope
+    val periodDisplay = when (scope.mode) {
+        DateScopeMode.MONTH -> "${scope.yearMonth} · 年历"
+        DateScopeMode.SINGLE_DAY -> "${scope.singleDate} · 选日"
+        DateScopeMode.DATE_RANGE -> {
+            val s = if (scope.startDate.length == 10) scope.startDate.substring(5) else scope.startDate
+            val e = if (scope.endDate.length == 10) scope.endDate.substring(5) else scope.endDate
+            "$s ~ $e (${state.periodDayCount}天)"
+        }
+    }
+    val expenseHeading = when (scope.mode) {
+        DateScopeMode.MONTH -> "本月有效支出"
+        DateScopeMode.SINGLE_DAY -> "当日有效支出"
+        DateScopeMode.DATE_RANGE -> {
+            val dailyAvg = if (state.periodDayCount > 0) state.monthValidExpenseCents / state.periodDayCount else 0L
+            "所选范围有效支出（日均 ¥${AmountParser.formatCents(dailyAvg)}）"
+        }
+    }
+    val incomeTitle = when (scope.mode) {
+        DateScopeMode.MONTH -> if (state.filter.typeFilter == TypeFilter.INCOME) "本月收入 (查看中)" else "本月收入 · 点击查看"
+        DateScopeMode.SINGLE_DAY -> if (state.filter.typeFilter == TypeFilter.INCOME) "当日收入 (查看中)" else "当日收入 · 点击查看"
+        DateScopeMode.DATE_RANGE -> if (state.filter.typeFilter == TypeFilter.INCOME) "范围收入 (查看中)" else "范围收入 · 点击查看"
+    }
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
+            // 顶部粒度切换：按月 / 按单日 / 日期范围
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                DateScopeMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = scope.mode == mode,
+                        onClick = { onSetDateScopeMode(mode) },
+                        modifier = Modifier.weight(1f),
+                        label = {
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(mode.label, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                IconButton(onClick = { onShiftMonth(-1) }) {
-                    Icon(Icons.Default.ChevronLeft, contentDescription = "上月")
+                IconButton(onClick = { onShiftPeriod(-1) }) {
+                    Icon(Icons.Default.ChevronLeft, contentDescription = "上一周期")
                 }
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.10f),
-                    modifier = Modifier.clickable(onClick = onOpenYearCalendar)
+                    modifier = Modifier.clickable(onClick = onOpenPeriodPicker)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
@@ -373,22 +545,24 @@ private fun MonthSummaryCard(
                     ) {
                         Icon(
                             imageVector = Icons.Default.CalendarMonth,
-                            contentDescription = "打开年历总览",
+                            contentDescription = "选择日期或范围",
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "${state.yearMonth} · 年历",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            text = periodDisplay,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-                IconButton(onClick = { onShiftMonth(1) }) {
-                    Icon(Icons.Default.ChevronRight, contentDescription = "下月")
+                IconButton(onClick = { onShiftPeriod(1) }) {
+                    Icon(Icons.Default.ChevronRight, contentDescription = "下一周期")
                 }
             }
 
-            Text("本月有效支出", style = MaterialTheme.typography.labelMedium)
+            Text(expenseHeading, style = MaterialTheme.typography.labelMedium)
             Text(
                 text = "¥${AmountParser.formatCents(state.monthValidExpenseCents)}",
                 style = MaterialTheme.typography.headlineMedium,
@@ -414,7 +588,7 @@ private fun MonthSummaryCard(
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                         Text(
-                            text = if (state.filter.typeFilter == TypeFilter.INCOME) "本月收入 (查看中)" else "本月收入 · 点击查看",
+                            text = incomeTitle,
                             style = MaterialTheme.typography.labelSmall
                         )
                         Text(
@@ -457,27 +631,29 @@ private fun MonthSummaryCard(
                 style = MaterialTheme.typography.bodySmall
             )
 
-            state.budget?.takeIf { it.limitCents > 0L }?.let { budget ->
-                val ratio = (state.monthValidExpenseCents.toFloat() / budget.limitCents.toFloat()).coerceIn(0f, 1f)
-                val percent = ((state.monthValidExpenseCents * 100L) / budget.limitCents).toInt()
-                Spacer(modifier = Modifier.height(10.dp))
-                LinearProgressIndicator(
-                    progress = { ratio },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(4.dp)),
-                    color = when {
-                        percent >= 100 -> MaterialTheme.colorScheme.error
-                        percent >= budget.alertThresholdPercent -> Color(0xFFFFA000)
-                        else -> MaterialTheme.colorScheme.primary
-                    }
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "月度预算 ¥${AmountParser.formatCents(budget.limitCents)} · 已用 $percent%",
-                    style = MaterialTheme.typography.labelSmall
-                )
+            if (scope.mode == DateScopeMode.MONTH) {
+                state.budget?.takeIf { it.limitCents > 0L }?.let { budget ->
+                    val ratio = (state.monthValidExpenseCents.toFloat() / budget.limitCents.toFloat()).coerceIn(0f, 1f)
+                    val percent = ((state.monthValidExpenseCents * 100L) / budget.limitCents).toInt()
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LinearProgressIndicator(
+                        progress = { ratio },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = when {
+                            percent >= 100 -> MaterialTheme.colorScheme.error
+                            percent >= budget.alertThresholdPercent -> Color(0xFFFFA000)
+                            else -> MaterialTheme.colorScheme.primary
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "月度预算 ¥${AmountParser.formatCents(budget.limitCents)} · 已用 $percent%",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
             }
         }
     }
@@ -728,20 +904,187 @@ private fun TransactionRowCard(
 }
 
 @Composable
+private fun PendingDuplicatesReviewDialog(
+    items: List<PendingDuplicateEntity>,
+    onDismiss: () -> Unit,
+    onApprove: (PendingDuplicateEntity) -> Unit,
+    onDismissItem: (PendingDuplicateEntity) -> Unit,
+    onApproveAll: () -> Unit,
+    onDismissAll: () -> Unit
+) {
+    val timeFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("疑似重复账单确认 (${items.size}笔)") },
+        text = {
+            if (items.isEmpty()) {
+                Text("当前没有待确认的疑似重复账单。")
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "你可以逐条对照「库里已有」与「新捕获」记录，决定保留为新账单还是忽略：",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onApproveAll,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("全部保留")
+                        }
+                        OutlinedButton(
+                            onClick = onDismissAll,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("全部忽略", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+
+                    items.forEach { item ->
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = item.duplicateReason.ifBlank { "疑似重复记录" },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color(0xFFFFB300),
+                                    fontWeight = FontWeight.SemiBold
+                                )
+
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surface
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = "【库里已有】",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = item.existingSummary.ifBlank { "库内已有相近记录" },
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = "【新捕获记录】",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = "${timeFmt.format(Date(item.timestamp))} · ${item.counterparty} · ¥${AmountParser.formatCents(item.amountCents)} · ${item.source.displayName}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        if (item.note.isNotBlank()) {
+                                            Text(
+                                                text = "备注：${item.note}",
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
+                                        if (item.rawText.isNotBlank()) {
+                                            Text(
+                                                text = item.rawText.take(120),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+
+                                HorizontalDivider()
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { onDismissItem(item) },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("确认重复，忽略")
+                                    }
+                                    Button(
+                                        onClick = { onApprove(item) },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("保留为新账单")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        }
+    )
+}
+
+@Composable
 private fun TransactionDetailDialog(
     tx: TransactionEntity,
+    exclusionRules: List<ExclusionRuleEntity>,
     onDismiss: () -> Unit,
     onToggleExcluded: () -> Unit,
     onExcludeCounterpartyRule: () -> Unit,
+    onUnblockCounterpartyRule: () -> Unit,
     onUpdateCategory: (ExpenseCategory) -> Unit,
     onDelete: () -> Unit
 ) {
     val timeFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA) }
+    val matchedRule = remember(tx, exclusionRules) {
+        ExclusionMatcher.findMatchingRule(
+            counterparty = tx.counterparty,
+            rules = exclusionRules.filter { it.enabled },
+            note = tx.note
+        )
+    }
+    val isBlocked = matchedRule != null || (tx.isExcluded && tx.excludedReason?.startsWith("规则排除") == true)
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(tx.counterparty) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text("金额：¥${AmountParser.formatCents(tx.amountCents)}（${tx.type.displayName}）")
                 Text("来源：${tx.source.displayName}${tx.bankName?.let { " · $it" }.orEmpty()}")
                 Text("时间：${timeFmt.format(Date(tx.timestamp))}")
@@ -779,11 +1122,28 @@ private fun TransactionDetailDialog(
                     OutlinedButton(onClick = onToggleExcluded) {
                         Text(if (tx.isExcluded) "恢复计入" else "此笔不计入")
                     }
-                    AssistChip(
-                        onClick = onExcludeCounterpartyRule,
-                        leadingIcon = { Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text("屏蔽该收款对象") }
-                    )
+                    if (isBlocked) {
+                        AssistChip(
+                            onClick = onUnblockCounterpartyRule,
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = Color(0xFF4CAF50),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text("取消屏蔽") }
+                        )
+                    } else {
+                        AssistChip(
+                            onClick = onExcludeCounterpartyRule,
+                            leadingIcon = {
+                                Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text("屏蔽该收款对象") }
+                        )
+                    }
                 }
             }
         },
