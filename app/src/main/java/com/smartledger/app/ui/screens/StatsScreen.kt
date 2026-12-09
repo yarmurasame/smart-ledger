@@ -1,0 +1,791 @@
+package com.smartledger.app.ui.screens
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.smartledger.app.data.model.TransactionType
+import com.smartledger.app.domain.parser.AmountParser
+import com.smartledger.app.ui.CategoryStat
+import com.smartledger.app.ui.LedgerUiState
+import com.smartledger.app.ui.timestampToYearMonth
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+
+private enum class StatsMode(val label: String) {
+    SINGLE_MONTH("单月统计"),
+    MULTI_MONTH("多月汇总 & 月均")
+}
+
+@Composable
+fun StatsScreen(
+    state: LedgerUiState,
+    onSaveBudget: (Long, Int) -> Unit,
+    onJumpToMonth: (String) -> Unit
+) {
+    var statsMode by remember { mutableStateOf(StatsMode.SINGLE_MONTH) }
+
+    // 候选月份列表：最近 12 个月 ∪ 数据库已有记录的全部月份，按时间倒序去重
+    val candidateMonths = remember(state.monthlySummaries, state.yearMonth) {
+        val recent12 = buildRecentMonths(state.yearMonth, 12)
+        (recent12 + state.monthlySummaries.keys).distinct().sortedDescending()
+    }
+
+    // 多月汇总选中的月份集合（默认选中最近 3 个月）
+    var selectedMonths by remember {
+        mutableStateOf(buildRecentMonths(state.yearMonth, 3).toSet())
+    }
+
+    var budgetInput by remember(state.yearMonth) {
+        mutableStateOf(
+            state.budget?.limitCents?.takeIf { it > 0L }?.let { (it / 100L).toString() }.orEmpty()
+        )
+    }
+    var thresholdSlider by remember(state.yearMonth) {
+        mutableFloatStateOf((state.budget?.alertThresholdPercent ?: 80).toFloat())
+    }
+
+    LaunchedEffect(state.budget) {
+        state.budget?.let {
+            budgetInput = if (it.limitCents > 0L) AmountParser.formatCents(it.limitCents) else ""
+            thresholdSlider = it.alertThresholdPercent.toFloat()
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item { Spacer(modifier = Modifier.height(8.dp)) }
+
+        // 顶部模式切换：单月统计 vs 多月汇总与月均
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                StatsMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = statsMode == mode,
+                        onClick = { statsMode = mode },
+                        modifier = Modifier.weight(1f),
+                        label = {
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(mode.label, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        if (statsMode == StatsMode.MULTI_MONTH) {
+            item {
+                MultiMonthSummarySection(
+                    state = state,
+                    candidateMonths = candidateMonths,
+                    selectedMonths = selectedMonths,
+                    onUpdateSelectedMonths = { selectedMonths = it },
+                    onJumpToMonth = onJumpToMonth
+                )
+            }
+        } else {
+            // 单月收支与实际支出总览
+            item {
+                SingleMonthNetOverviewCard(state = state)
+            }
+
+            item {
+                Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "${state.yearMonth} 消费分类占比",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "已自动剔除 ${state.monthExcludedCount} 笔不计入统计流水（¥${AmountParser.formatCents(state.monthExcludedExpenseCents)}）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        if (state.categoryStats.isEmpty()) {
+                            Text(
+                                text = "本月暂无有效支出数据",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(180.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                DonutChart(
+                                    stats = state.categoryStats,
+                                    modifier = Modifier.size(164.dp)
+                                )
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("有效支出", style = MaterialTheme.typography.labelSmall)
+                                    Text(
+                                        text = "¥${AmountParser.formatCents(state.monthValidExpenseCents)}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(12.dp))
+                            state.categoryStats.forEach { stat ->
+                                CategoryBarRow(stat)
+                                Spacer(modifier = Modifier.height(8.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 本月收入明细卡片
+            item {
+                MonthIncomeBreakdownCard(state = state)
+            }
+
+            item {
+                Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "月度预算与超支提醒",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        OutlinedTextField(
+                            value = budgetInput,
+                            onValueChange = { budgetInput = it },
+                            label = { Text("${state.yearMonth} 预算金额（元）") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = "预警阈值：达到 ${thresholdSlider.toInt()}% 时发送通知提醒",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Slider(
+                            value = thresholdSlider,
+                            onValueChange = { thresholdSlider = it },
+                            valueRange = 50f..100f,
+                            steps = 9
+                        )
+                        Button(
+                            onClick = {
+                                val cents = AmountParser.parseToCents(budgetInput) ?: 0L
+                                onSaveBudget(cents, thresholdSlider.toInt())
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("保存本月预算")
+                        }
+                    }
+                }
+            }
+
+            if (state.sourceStats.isNotEmpty()) {
+                item {
+                    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "支出渠道分布",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            state.sourceStats.forEach { (sourceName, cents) ->
+                                val ratio = if (state.monthValidExpenseCents > 0L) {
+                                    cents.toFloat() / state.monthValidExpenseCents.toFloat()
+                                } else 0f
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(sourceName, style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        "¥${AmountParser.formatCents(cents)} (${(ratio * 100).toInt()}%)",
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                LinearProgressIndicator(
+                                    progress = { ratio.coerceIn(0f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (state.topCounterparties.isNotEmpty()) {
+                item {
+                    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "收款对象消费 Top 排行",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            state.topCounterparties.forEachIndexed { idx, item ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "${idx + 1}. ${item.counterparty} (${item.count}笔)",
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                    Text(
+                                        text = "¥${AmountParser.formatCents(item.amountCents)}",
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item { Spacer(modifier = Modifier.height(24.dp)) }
+    }
+}
+
+@Composable
+private fun SingleMonthNetOverviewCard(state: LedgerUiState) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = "${state.yearMonth} 收支与实际支出",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                MetricTile(
+                    title = "有效支出",
+                    value = "¥${AmountParser.formatCents(state.monthValidExpenseCents)}",
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTile(
+                    title = "有效收入",
+                    value = "+¥${AmountParser.formatCents(state.monthValidIncomeCents)}",
+                    valueColor = Color(0xFF66BB6A),
+                    modifier = Modifier.weight(1f)
+                )
+                val isSurplus = state.monthNetExpenseCents < 0L
+                MetricTile(
+                    title = if (isSurplus) "净结余" else "实际支出",
+                    value = if (isSurplus) {
+                        "+¥${AmountParser.formatCents(abs(state.monthNetExpenseCents))}"
+                    } else {
+                        "¥${AmountParser.formatCents(state.monthNetExpenseCents)}"
+                    },
+                    valueColor = if (isSurplus) Color(0xFF66BB6A) else MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Text(
+                text = "实际支出 = 有效支出 − 有效收入（可用于冲抵报销、退款、AA 收款等收入）",
+                style = MaterialTheme.typography.labelSmall
+            )
+        }
+    }
+}
+
+@Composable
+private fun MonthIncomeBreakdownCard(state: LedgerUiState) {
+    val timeFmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.CHINA) }
+    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${state.yearMonth} 收入明细 (${state.monthIncomeTransactions.size}笔)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "+¥${AmountParser.formatCents(state.monthValidIncomeCents)}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF4CAF50)
+                )
+            }
+            if (state.monthIncomeTransactions.isEmpty()) {
+                Text(
+                    text = "本月暂无收入记录（可在流水页点击右下角「+」切换「收入」记录，或导入微信/支付宝账单自动识别收入）。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                state.monthIncomeTransactions.take(12).forEach { tx ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = tx.counterparty,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${tx.source.displayName} · ${timeFmt.format(Date(tx.timestamp))}${if (tx.note.isNotBlank()) " · ${tx.note}" else ""}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "+¥${AmountParser.formatCents(tx.amountCents)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF4CAF50)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MultiMonthSummarySection(
+    state: LedgerUiState,
+    candidateMonths: List<String>,
+    selectedMonths: Set<String>,
+    onUpdateSelectedMonths: (Set<String>) -> Unit,
+    onJumpToMonth: (String) -> Unit
+) {
+    val orderedSelected = selectedMonths.sortedDescending()
+    val monthCount = orderedSelected.size
+
+    val totalExpenseCents = orderedSelected.sumOf { state.monthlySummaries[it]?.expenseCents ?: 0L }
+    val totalIncomeCents = orderedSelected.sumOf { state.monthlySummaries[it]?.incomeCents ?: 0L }
+    val totalNetExpenseCents = totalExpenseCents - totalIncomeCents
+    val avgExpenseCents = if (monthCount > 0) totalExpenseCents / monthCount else 0L
+    val avgNetExpenseCents = if (monthCount > 0) totalNetExpenseCents / monthCount else 0L
+    val maxMonthExpense = orderedSelected.maxOfOrNull { state.monthlySummaries[it]?.expenseCents ?: 0L } ?: 0L
+
+    val multiMonthCategoryStats = remember(state.allTransactions, selectedMonths) {
+        if (selectedMonths.isEmpty()) {
+            emptyList()
+        } else {
+            val matched = state.allTransactions.filter { tx ->
+                tx.type == TransactionType.EXPENSE &&
+                    !tx.isExcluded &&
+                    timestampToYearMonth(tx.timestamp) in selectedMonths
+            }
+            val total = matched.sumOf { it.amountCents }
+            matched.groupBy { it.category }
+                .map { (cat, list) ->
+                    val sum = list.sumOf { it.amountCents }
+                    CategoryStat(
+                        category = cat,
+                        amountCents = sum,
+                        count = list.size,
+                        ratio = if (total > 0L) sum.toFloat() / total.toFloat() else 0f
+                    )
+                }
+                .sortedByDescending { it.amountCents }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // 1. 多月选择面板
+        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "选择要汇总的月份（已选 $monthCount 个月）",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AssistChip(
+                        onClick = { onUpdateSelectedMonths(buildRecentMonths(state.yearMonth, 3).toSet()) },
+                        label = { Text("近3个月") }
+                    )
+                    AssistChip(
+                        onClick = { onUpdateSelectedMonths(buildRecentMonths(state.yearMonth, 6).toSet()) },
+                        label = { Text("近6个月") }
+                    )
+                    AssistChip(
+                        onClick = {
+                            val yearPrefix = state.yearMonth.substringBefore("-") + "-"
+                            val thisYearMonths = candidateMonths.filter { it.startsWith(yearPrefix) }.toSet()
+                            onUpdateSelectedMonths(thisYearMonths)
+                        },
+                        label = { Text("今年已过月份") }
+                    )
+                    AssistChip(
+                        onClick = {
+                            val withData = state.monthlySummaries.filterValues { it.txCount > 0 }.keys
+                            if (withData.isNotEmpty()) onUpdateSelectedMonths(withData)
+                        },
+                        label = { Text("全部有账月份") }
+                    )
+                    AssistChip(
+                        onClick = { onUpdateSelectedMonths(emptySet()) },
+                        label = { Text("清空") }
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    candidateMonths.forEach { ym ->
+                        val isPicked = ym in selectedMonths
+                        val hasData = (state.monthlySummaries[ym]?.txCount ?: 0) > 0
+                        FilterChip(
+                            selected = isPicked,
+                            onClick = {
+                                val next = if (isPicked) selectedMonths - ym else selectedMonths + ym
+                                onUpdateSelectedMonths(next)
+                            },
+                            leadingIcon = if (isPicked) {
+                                { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            } else null,
+                            label = { Text(if (hasData) "$ym *" else ym) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. 多月总支出、月平均与实际支出卡片
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = if (monthCount > 0) "所选 $monthCount 个月汇总统计" else "请至少勾选 1 个月份",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MetricTile(
+                        title = "多月总支出",
+                        value = "¥${AmountParser.formatCents(totalExpenseCents)}",
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricTile(
+                        title = "月平均支出",
+                        value = "¥${AmountParser.formatCents(avgExpenseCents)}",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MetricTile(
+                        title = "多月总收入",
+                        value = "+¥${AmountParser.formatCents(totalIncomeCents)}",
+                        valueColor = Color(0xFF66BB6A),
+                        modifier = Modifier.weight(1f)
+                    )
+                    val isNetSurplus = totalNetExpenseCents < 0L
+                    MetricTile(
+                        title = if (isNetSurplus) "总净结余" else "实际总支出(减收入)",
+                        value = if (isNetSurplus) {
+                            "+¥${AmountParser.formatCents(abs(totalNetExpenseCents))}"
+                        } else {
+                            "¥${AmountParser.formatCents(totalNetExpenseCents)}"
+                        },
+                        valueColor = if (isNetSurplus) Color(0xFF66BB6A) else MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                val isAvgSurplus = avgNetExpenseCents < 0L
+                Text(
+                    text = if (isAvgSurplus) {
+                        "月平均净结余：+¥${AmountParser.formatCents(abs(avgNetExpenseCents))} / 月"
+                    } else {
+                        "月平均实际支出（减去收入后）：¥${AmountParser.formatCents(avgNetExpenseCents)} / 月"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        // 3. 逐月支出对比明细（点击任意月直达流水）
+        if (orderedSelected.isNotEmpty()) {
+            Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "逐月支出对比（点击月份跳转流水）",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    orderedSelected.forEach { ym ->
+                        val summary = state.monthlySummaries[ym]
+                        val exp = summary?.expenseCents ?: 0L
+                        val inc = summary?.incomeCents ?: 0L
+                        val net = exp - inc
+                        val ratio = if (maxMonthExpense > 0L) exp.toFloat() / maxMonthExpense.toFloat() else 0f
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onJumpToMonth(ym) }
+                                .padding(vertical = 4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "$ym (${summary?.txCount ?: 0}笔)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "支 ¥${AmountParser.formatCents(exp)} · 收 ¥${AmountParser.formatCents(inc)}",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            LinearProgressIndicator(
+                                progress = { ratio.coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(7.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = if (net >= 0L) {
+                                    "实际支出：¥${AmountParser.formatCents(net)}"
+                                } else {
+                                    "净结余：+¥${AmountParser.formatCents(abs(net))}"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. 所选多月消费分类汇总
+        if (multiMonthCategoryStats.isNotEmpty()) {
+            Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "所选 $monthCount 个月分类支出汇总",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    multiMonthCategoryStats.forEach { stat ->
+                        CategoryBarRow(stat)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetricTile(
+    title: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    valueColor: Color = MaterialTheme.colorScheme.onPrimaryContainer
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.24f)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = valueColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+private fun buildRecentMonths(anchorYearMonth: String, count: Int): List<String> {
+    val parts = anchorYearMonth.split("-")
+    val year = parts.getOrNull(0)?.toIntOrNull() ?: Calendar.getInstance().get(Calendar.YEAR)
+    val month = (parts.getOrNull(1)?.toIntOrNull() ?: (Calendar.getInstance().get(Calendar.MONTH) + 1)) - 1
+    val result = mutableListOf<String>()
+    val cal = Calendar.getInstance().apply {
+        set(Calendar.YEAR, year)
+        set(Calendar.MONTH, month)
+        set(Calendar.DAY_OF_MONTH, 1)
+    }
+    repeat(count) {
+        result.add("%04d-%02d".format(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1))
+        cal.add(Calendar.MONTH, -1)
+    }
+    return result
+}
+
+@Composable
+private fun DonutChart(stats: List<CategoryStat>, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val strokeWidth = 28.dp.toPx()
+        val diameter = size.minDimension - strokeWidth
+        val topLeft = Offset((size.width - diameter) / 2f, (size.height - diameter) / 2f)
+        val arcSize = Size(diameter, diameter)
+        var startAngle = -90f
+
+        stats.forEach { stat ->
+            val sweep = (stat.ratio * 360f).coerceAtLeast(2f)
+            drawArc(
+                color = Color(stat.category.colorHex),
+                startAngle = startAngle,
+                sweepAngle = sweep,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+            )
+            startAngle += sweep
+        }
+    }
+}
+
+@Composable
+private fun CategoryBarRow(stat: CategoryStat) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(Color(stat.category.colorHex))
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("${stat.category.displayName} (${stat.count}笔)", style = MaterialTheme.typography.bodyMedium)
+            }
+            Text(
+                text = "¥${AmountParser.formatCents(stat.amountCents)} · ${(stat.ratio * 100).toInt()}%",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        LinearProgressIndicator(
+            progress = { stat.ratio.coerceIn(0f, 1f) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(RoundedCornerShape(3.dp)),
+            color = Color(stat.category.colorHex)
+        )
+    }
+}

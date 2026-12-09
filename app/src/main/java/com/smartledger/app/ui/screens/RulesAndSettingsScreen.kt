@@ -1,0 +1,547 @@
+package com.smartledger.app.ui.screens
+
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.smartledger.app.BuildConfig
+import com.smartledger.app.data.model.ExclusionAction
+import com.smartledger.app.data.model.ExclusionMatchType
+import com.smartledger.app.data.model.ExclusionRuleEntity
+import com.smartledger.app.domain.currency.CurrencyCode
+import com.smartledger.app.domain.currency.ExchangeRateManager
+import com.smartledger.app.domain.parser.AmountParser
+import com.smartledger.app.ui.ExchangeRateUiState
+import com.smartledger.app.ui.LedgerUiState
+import com.smartledger.app.ui.UpdateUiState
+import java.util.Locale
+
+@Composable
+fun RulesAndSettingsScreen(
+    state: LedgerUiState,
+    exchangeRateState: ExchangeRateUiState,
+    updateState: UpdateUiState,
+    notificationAccessEnabled: Boolean,
+    smsPermissionGranted: Boolean,
+    onOpenNotificationSettings: () -> Unit,
+    onRequestSmsPermission: () -> Unit,
+    onScanRecentSms: () -> Unit,
+    onResetAndRescanSms: () -> Unit,
+    onPickBillFile: () -> Unit,
+    onRefreshExchangeRates: () -> Unit,
+    onSaveCustomExchangeRates: (Double, Double, Double) -> Unit,
+    onAddExclusionRule: (String, ExclusionMatchType, ExclusionAction, String) -> Unit,
+    onToggleExclusionRule: (ExclusionRuleEntity) -> Unit,
+    onDeleteExclusionRule: (ExclusionRuleEntity) -> Unit,
+    onSimulateCapture: (String) -> Unit,
+    onSaveUpdateSettings: (String, Boolean) -> Unit,
+    onCheckUpdateNow: () -> Unit
+) {
+    var patternInput by remember { mutableStateOf("") }
+    var noteInput by remember { mutableStateOf("") }
+    var matchType by remember { mutableStateOf(ExclusionMatchType.CONTAINS) }
+    var action by remember { mutableStateOf(ExclusionAction.MARK_EXCLUDED) }
+    var updateSourceInput by remember(updateState.updateSource) { mutableStateOf(updateState.updateSource) }
+    var autoCheckInput by remember(updateState.autoCheckEnabled) { mutableStateOf(updateState.autoCheckEnabled) }
+
+    val snap = exchangeRateState.snapshot
+    var usdRateInput by remember(snap.usdToCny) {
+        mutableStateOf(String.format(Locale.US, "%.4f", snap.usdToCny))
+    }
+    var jpy100RateInput by remember(snap.jpyToCny) {
+        mutableStateOf(String.format(Locale.US, "%.3f", snap.jpyToCny * 100.0))
+    }
+    var myrRateInput by remember(snap.myrToCny) {
+        mutableStateOf(String.format(Locale.US, "%.4f", snap.myrToCny))
+    }
+
+    // 快捷汇率换算器状态
+    var calcCurrency by remember { mutableStateOf(CurrencyCode.MYR) }
+    var calcInput by remember { mutableStateOf("100") }
+    val calcAmount = calcInput.trim().replace(",", "").toDoubleOrNull() ?: 0.0
+    val calcToCnyCents = ExchangeRateManager.convertToCnyCents(calcAmount, calcCurrency, snap)
+    val cnyToForeign = ExchangeRateManager.convertCnyTo(calcAmount, calcCurrency, snap)
+
+    val quickTemplates = listOf("零钱通", "余额宝", "信用卡还款", "理财通", "蚂蚁财富", "自转")
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item { Spacer(modifier = Modifier.height(8.dp)) }
+
+        // 1. 汇率转化卡片（美元 / 日元 / 马币）
+        item {
+            Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "汇率转化（美元 / 日元 / 马币）",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "当前来源：${snap.updatedAtText} · 自动作用于手动外币记账与农行外币消费短信折算。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    // 即时换算器
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "快捷汇率换算器",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(CurrencyCode.USD, CurrencyCode.JPY, CurrencyCode.MYR).forEach { cur ->
+                                    FilterChip(
+                                        selected = calcCurrency == cur,
+                                        onClick = { calcCurrency = cur },
+                                        label = { Text("${cur.displayName} ${cur.code}") }
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                value = calcInput,
+                                onValueChange = { calcInput = it },
+                                label = { Text("输入金额进行双向换算") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (calcAmount > 0.0) {
+                                Text(
+                                    text = "${calcInput.trim()} ${calcCurrency.code} ≈ ¥${AmountParser.formatCents(calcToCnyCents)} 人民币",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "¥${calcInput.trim()} 人民币 ≈ ${String.format(Locale.US, "%.2f", cnyToForeign)} ${calcCurrency.code}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    // 自定义汇率参数
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = usdRateInput,
+                            onValueChange = { usdRateInput = it },
+                            label = { Text("1 USD→CNY") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = myrRateInput,
+                            onValueChange = { myrRateInput = it },
+                            label = { Text("1 MYR→CNY") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    OutlinedTextField(
+                        value = jpy100RateInput,
+                        onValueChange = { jpy100RateInput = it },
+                        label = { Text("100 JPY（日元）→ 人民币 CNY") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val u = usdRateInput.trim().toDoubleOrNull() ?: 0.0
+                                val j100 = jpy100RateInput.trim().toDoubleOrNull() ?: 0.0
+                                val m = myrRateInput.trim().toDoubleOrNull() ?: 0.0
+                                onSaveCustomExchangeRates(u, j100 / 100.0, m)
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("保存手动汇率")
+                        }
+                        Button(
+                            onClick = onRefreshExchangeRates,
+                            enabled = !exchangeRateState.isRefreshing,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(if (exchangeRateState.isRefreshing) "刷新中..." else "联网刷新汇率")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. 自动采集权限与账单导入
+        item {
+            Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "自动采集权限与账单导入",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("微信 / 支付宝通知监听", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (notificationAccessEnabled) "已开启，支付通知将自动入账" else "未开启，需授予系统通知使用权",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedButton(onClick = onOpenNotificationSettings) {
+                            Text(if (notificationAccessEnabled) "去检查" else "去开启")
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("农业银行信用卡短信采集（仅 95599）", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (smsPermissionGranted) {
+                                    "已授权，仅采集农行消费短信（自动忽略其他银行），支持美元/日元/马币自动换算"
+                                } else {
+                                    "未授权，需授予短信读取权限（仅采农行短信）"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = if (smsPermissionGranted) onScanRecentSms else onRequestSmsPermission
+                        ) {
+                            Text(if (smsPermissionGranted) "扫近30天" else "去授权")
+                        }
+                    }
+
+                    if (smsPermissionGranted) {
+                        OutlinedButton(
+                            onClick = onResetAndRescanSms,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("清理旧短信误采记录并重扫近 90 天农行短信")
+                        }
+                    }
+
+                    Button(
+                        onClick = onPickBillFile,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("导入微信 / 支付宝账单 (Excel / CSV / ZIP)")
+                    }
+                    Text(
+                        text = "已适配微信「用于个人对账」导出的 Excel (.xlsx) 及加密压缩包 (.zip)，选中加密包会自动弹窗输入微信解压密码。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // 3. 收款对象排除规则
+        item {
+            Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "收款对象排除规则（不计入统计）",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "添加不想计入消费统计的收款对象（如家人转账、理财转入、报销商户等），添加后会自动同步重算历史账单。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        quickTemplates.forEach { tpl ->
+                            AssistChip(
+                                onClick = {
+                                    onAddExclusionRule(
+                                        tpl,
+                                        ExclusionMatchType.CONTAINS,
+                                        ExclusionAction.MARK_EXCLUDED,
+                                        "常用快捷排除"
+                                    )
+                                },
+                                label = { Text("+ $tpl") }
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = patternInput,
+                        onValueChange = { patternInput = it },
+                        label = { Text("收款对象关键词 / 精确名 / 正则") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = noteInput,
+                        onValueChange = { noteInput = it },
+                        label = { Text("备注（如：公司报销、家人互转，可选）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ExclusionMatchType.entries.forEach { mt ->
+                            FilterChip(
+                                selected = matchType == mt,
+                                onClick = { matchType = mt },
+                                label = { Text(mt.displayName) }
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ExclusionAction.entries.forEach { act ->
+                            FilterChip(
+                                selected = action == act,
+                                onClick = { action = act },
+                                label = { Text(act.displayName) }
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = {
+                            if (patternInput.isNotBlank()) {
+                                onAddExclusionRule(patternInput, matchType, action, noteInput)
+                                patternInput = ""
+                                noteInput = ""
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("添加忽略规则并应用")
+                    }
+                }
+            }
+        }
+
+        if (state.exclusionRules.isNotEmpty()) {
+            item {
+                Text(
+                    text = "已配置的忽略规则 (${state.exclusionRules.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            items(state.exclusionRules, key = { it.id }) { rule ->
+                Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(rule.pattern, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = "${rule.matchType.displayName} · ${rule.action.displayName}" +
+                                    if (rule.note.isNotBlank()) " · ${rule.note}" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = rule.enabled,
+                            onCheckedChange = { onToggleExclusionRule(rule) }
+                        )
+                        IconButton(onClick = { onDeleteExclusionRule(rule) }) {
+                            Icon(Icons.Default.Delete, contentDescription = "删除规则")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. 内置模拟采集测试
+        item {
+            Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "内置模拟采集测试",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "无需真实消费，点击即可模拟微信/支付宝通知或农行 95599 人民币/马币短信，快速验证汇率折算与自动分类。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(onClick = { onSimulateCapture("wechat") }) {
+                            Text("模拟微信支付")
+                        }
+                        OutlinedButton(onClick = { onSimulateCapture("alipay") }) {
+                            Text("模拟支付宝")
+                        }
+                        OutlinedButton(onClick = { onSimulateCapture("abc_cny") }) {
+                            Text("模拟农行人民币")
+                        }
+                        OutlinedButton(onClick = { onSimulateCapture("abc_myr") }) {
+                            Text("模拟农行马币")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. 应用版本与自动更新
+        item {
+            Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "应用版本与自动更新",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "当前版本：v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("启动时自动检测新版本", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = "打开 App 时静默检查更新源，有新版再弹窗提醒",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = autoCheckInput,
+                            onCheckedChange = {
+                                autoCheckInput = it
+                                onSaveUpdateSettings(updateSourceInput, it)
+                            }
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = updateSourceInput,
+                        onValueChange = { updateSourceInput = it },
+                        label = { Text("更新源（GitHub 仓库 owner/repo 或 version.json 地址）") },
+                        placeholder = { Text("例：yourname/smart-ledger 或 http://192.168.1.5:8080/version.json") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (updateState.statusText.isNotBlank()) {
+                        Text(
+                            text = updateState.statusText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { onSaveUpdateSettings(updateSourceInput, autoCheckInput) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("保存更新源")
+                        }
+                        Button(
+                            onClick = {
+                                onSaveUpdateSettings(updateSourceInput, autoCheckInput)
+                                onCheckUpdateNow()
+                            },
+                            enabled = !updateState.isChecking && !updateState.isDownloading,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(if (updateState.isChecking) "检测中..." else "立即检查更新")
+                        }
+                    }
+                }
+            }
+        }
+
+        item { Spacer(modifier = Modifier.height(24.dp)) }
+    }
+}

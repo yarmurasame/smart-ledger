@@ -1,0 +1,6 @@
+{
+  "versionCode": 4,
+  "versionName": "1.2.1",
+  "apkUrl": "https://github.com/yarmurasame/smart-ledger/releases/download/v1.2.1/smart-ledger-v1.2.1-debug.apk",
+  "releaseNotes": "1. 新增星记账高清自适应桌面图标\n2. 修复农行信用卡短信把「可用余额」误当成支出的问题，精准按消费金额与原币折算\n3. 自动忽略信用卡返现/刷卡金短信，兼容「您7898的信用卡」尾号识别\n4. 设置页新增「清理旧短信误采记录并重扫近90天」一键修复按钮\n5. 内置默认更新源 yarmurasame/smart-ledger，后续新版本支持 App 内自动检测下载安装"
+}

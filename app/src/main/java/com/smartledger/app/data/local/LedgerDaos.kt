@@ -1,0 +1,99 @@
+package com.smartledger.app.data.local
+
+import androidx.room.Dao
+import androidx.room.Delete
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Update
+import com.smartledger.app.data.model.BudgetEntity
+import com.smartledger.app.data.model.ExclusionRuleEntity
+import com.smartledger.app.data.model.TransactionEntity
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface TransactionDao {
+    @Query("SELECT * FROM transactions ORDER BY timestamp DESC, id DESC")
+    fun observeAll(): Flow<List<TransactionEntity>>
+
+    @Query("SELECT * FROM transactions WHERE timestamp >= :startMs AND timestamp < :endMs ORDER BY timestamp DESC, id DESC")
+    fun observeInRange(startMs: Long, endMs: Long): Flow<List<TransactionEntity>>
+
+    @Query("SELECT * FROM transactions")
+    suspend fun getAllOnce(): List<TransactionEntity>
+
+    @Query(
+        """
+        SELECT COALESCE(SUM(amountCents), 0) FROM transactions
+        WHERE type = 'EXPENSE'
+          AND isExcluded = 0
+          AND timestamp >= :startMs
+          AND timestamp < :endMs
+        """
+    )
+    suspend fun sumIncludedExpenseInRange(startMs: Long, endMs: Long): Long
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM transactions
+        WHERE amountCents = :amountCents
+          AND ABS(timestamp - :timestamp) <= :windowMs
+          AND (counterparty = :counterparty OR source = :sourceName)
+        """
+    )
+    suspend fun countNearDuplicates(
+        amountCents: Long,
+        timestamp: Long,
+        windowMs: Long,
+        counterparty: String,
+        sourceName: String
+    ): Int
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(entity: TransactionEntity): Long
+
+    @Update
+    suspend fun update(entity: TransactionEntity)
+
+    @Update
+    suspend fun updateAll(entities: List<TransactionEntity>)
+
+    @Delete
+    suspend fun delete(entity: TransactionEntity)
+
+    @Query("UPDATE transactions SET isExcluded = :excluded, excludedReason = :reason WHERE id = :id")
+    suspend fun setExcluded(id: Long, excluded: Boolean, reason: String?)
+
+    @Query("DELETE FROM transactions WHERE source = :sourceName")
+    suspend fun deleteBySource(sourceName: String): Int
+}
+
+@Dao
+interface ExclusionRuleDao {
+    @Query("SELECT * FROM exclusion_rules ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<ExclusionRuleEntity>>
+
+    @Query("SELECT * FROM exclusion_rules WHERE enabled = 1")
+    suspend fun getEnabledRules(): List<ExclusionRuleEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(rule: ExclusionRuleEntity): Long
+
+    @Update
+    suspend fun update(rule: ExclusionRuleEntity)
+
+    @Delete
+    suspend fun delete(rule: ExclusionRuleEntity)
+}
+
+@Dao
+interface BudgetDao {
+    @Query("SELECT * FROM budgets WHERE yearMonth = :yearMonth LIMIT 1")
+    fun observeBudget(yearMonth: String): Flow<BudgetEntity?>
+
+    @Query("SELECT * FROM budgets WHERE yearMonth = :yearMonth LIMIT 1")
+    suspend fun getBudget(yearMonth: String): BudgetEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(budget: BudgetEntity)
+}

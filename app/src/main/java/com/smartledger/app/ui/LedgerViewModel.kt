@@ -1,0 +1,797 @@
+package com.smartledger.app.ui
+
+import android.content.Context
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.smartledger.app.data.model.BudgetEntity
+import com.smartledger.app.data.model.ExclusionAction
+import com.smartledger.app.data.model.ExclusionMatchType
+import com.smartledger.app.data.model.ExclusionRuleEntity
+import com.smartledger.app.data.model.ExpenseCategory
+import com.smartledger.app.data.model.TransactionEntity
+import com.smartledger.app.data.model.TransactionSource
+import com.smartledger.app.data.model.TransactionType
+import com.smartledger.app.data.repository.ImportSummary
+import com.smartledger.app.data.repository.IngestStatus
+import com.smartledger.app.data.repository.LedgerRepository
+import com.smartledger.app.domain.currency.CurrencyCode
+import com.smartledger.app.domain.currency.ExchangeRateManager
+import com.smartledger.app.domain.currency.ExchangeRatesSnapshot
+import com.smartledger.app.domain.parser.BillPasswordRequiredException
+import com.smartledger.app.domain.parser.CreditCardSmsParser
+import com.smartledger.app.domain.parser.NotificationParser
+import com.smartledger.app.domain.parser.UnsupportedLegacyXlsException
+import com.smartledger.app.service.SmsHistoryScanner
+import com.smartledger.app.update.AppUpdateManager
+import com.smartledger.app.update.RemoteUpdateInfo
+import com.smartledger.app.update.UpdateCheckResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Calendar
+import java.util.Locale
+
+enum class SourceFilter(val label: String) {
+    WECHAT("微信"),
+    ALIPAY("支付宝"),
+    CREDIT_CARD("农行信用卡"),
+    MANUAL("手动")
+}
+
+enum class TypeFilter(val label: String) {
+    ALL("全部"),
+    EXPENSE("仅支出"),
+    INCOME("仅收入")
+}
+
+data class FilterState(
+    val searchQuery: String = "",
+    val typeFilter: TypeFilter = TypeFilter.ALL,
+    val selectedSources: Set<SourceFilter> = emptySet(),
+    val selectedCategories: Set<ExpenseCategory> = emptySet(),
+    val hideExcluded: Boolean = false
+)
+
+data class CategoryStat(
+    val category: ExpenseCategory,
+    val amountCents: Long,
+    val count: Int,
+    val ratio: Float
+)
+
+data class CounterpartyStat(
+    val counterparty: String,
+    val amountCents: Long,
+    val count: Int
+)
+
+data class MonthlySummary(
+    val yearMonth: String,
+    val expenseCents: Long,
+    val incomeCents: Long,
+    val excludedExpenseCents: Long,
+    val txCount: Int
+) {
+    val netExpenseCents: Long get() = expenseCents - incomeCents
+}
+
+data class PendingBillPasswordRequest(
+    val uri: Uri,
+    val displayName: String,
+    val wrongPassword: Boolean = false
+)
+
+data class UpdateUiState(
+    val autoCheckEnabled: Boolean = true,
+    val updateSource: String = "",
+    val isChecking: Boolean = false,
+    val availableUpdate: RemoteUpdateInfo? = null,
+    val isDownloading: Boolean = false,
+    val downloadProgress: Float = 0f,
+    val downloadedApk: File? = null,
+    val statusText: String = ""
+)
+
+data class ExchangeRateUiState(
+    val snapshot: ExchangeRatesSnapshot = ExchangeRateManager.currentSnapshot(),
+    val isRefreshing: Boolean = false
+)
+
+data class LedgerUiState(
+    val yearMonth: String = currentYearMonth(),
+    val filter: FilterState = FilterState(),
+    val filteredTransactions: List<TransactionEntity> = emptyList(),
+    val filteredExpenseCents: Long = 0L,
+    val filteredIncomeCents: Long = 0L,
+    val monthValidExpenseCents: Long = 0L,
+    val monthValidIncomeCents: Long = 0L,
+    val monthNetExpenseCents: Long = 0L,
+    val monthExcludedExpenseCents: Long = 0L,
+    val monthExcludedCount: Int = 0,
+    val monthIncomeTransactions: List<TransactionEntity> = emptyList(),
+    val budget: BudgetEntity? = null,
+    val categoryStats: List<CategoryStat> = emptyList(),
+    val sourceStats: List<Pair<String, Long>> = emptyList(),
+    val topCounterparties: List<CounterpartyStat> = emptyList(),
+    val monthlySummaries: Map<String, MonthlySummary> = emptyMap(),
+    val allTransactions: List<TransactionEntity> = emptyList(),
+    val exclusionRules: List<ExclusionRuleEntity> = emptyList()
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class LedgerViewModel(
+    private val repository: LedgerRepository
+) : ViewModel() {
+
+    private val selectedMonth = MutableStateFlow(currentYearMonth())
+    private val filterState = MutableStateFlow(FilterState())
+
+    private val _toastMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val toastMessages: SharedFlow<String> = _toastMessages.asSharedFlow()
+
+    private val _pendingPasswordRequest = MutableStateFlow<PendingBillPasswordRequest?>(null)
+    val pendingPasswordRequest: StateFlow<PendingBillPasswordRequest?> = _pendingPasswordRequest
+
+    private val _updateState = MutableStateFlow(UpdateUiState())
+    val updateState: StateFlow<UpdateUiState> = _updateState
+
+    private val _exchangeRateState = MutableStateFlow(
+        ExchangeRateUiState(snapshot = ExchangeRateManager.currentSnapshot())
+    )
+    val exchangeRateState: StateFlow<ExchangeRateUiState> = _exchangeRateState
+
+    private var autoUpdateChecked = false
+
+    private val currentBudgetFlow = selectedMonth.flatMapLatest { ym ->
+        repository.observeBudget(ym)
+    }
+
+    val uiState: StateFlow<LedgerUiState> = combine(
+        selectedMonth,
+        filterState,
+        repository.observeAllTransactions(),
+        repository.observeExclusionRules(),
+        currentBudgetFlow
+    ) { ym, filter, allTx, rules, budget ->
+        // 全量按月聚合（供年历总览与多月统计瞬间使用）
+        val monthlyMap = allTx
+            .groupBy { timestampToYearMonth(it.timestamp) }
+            .mapValues { (monthKey, list) ->
+                val exp = list.filter { it.type == TransactionType.EXPENSE && !it.isExcluded }
+                    .sumOf { it.amountCents }
+                val inc = list.filter { it.type == TransactionType.INCOME && !it.isExcluded }
+                    .sumOf { it.amountCents }
+                val exc = list.filter { it.type == TransactionType.EXPENSE && it.isExcluded }
+                    .sumOf { it.amountCents }
+                MonthlySummary(
+                    yearMonth = monthKey,
+                    expenseCents = exp,
+                    incomeCents = inc,
+                    excludedExpenseCents = exc,
+                    txCount = list.size
+                )
+            }
+
+        val (startMs, endMs) = monthRangeMs(ym)
+        val monthTx = allTx.filter { it.timestamp in startMs until endMs }
+
+        val validExpenses = monthTx.filter { it.type == TransactionType.EXPENSE && !it.isExcluded }
+        val validIncome = monthTx.filter { it.type == TransactionType.INCOME && !it.isExcluded }
+        val excludedExpenses = monthTx.filter { it.type == TransactionType.EXPENSE && it.isExcluded }
+
+        val totalValidExpense = validExpenses.sumOf { it.amountCents }
+        val totalValidIncome = validIncome.sumOf { it.amountCents }
+        val totalExcludedExpense = excludedExpenses.sumOf { it.amountCents }
+        val netExpense = totalValidExpense - totalValidIncome
+
+        val filtered = monthTx.filter { tx ->
+            if (filter.hideExcluded && tx.isExcluded) return@filter false
+            when (filter.typeFilter) {
+                TypeFilter.ALL -> Unit
+                TypeFilter.EXPENSE -> if (tx.type != TransactionType.EXPENSE) return@filter false
+                TypeFilter.INCOME -> if (tx.type != TransactionType.INCOME) return@filter false
+            }
+            if (filter.selectedSources.isNotEmpty()) {
+                val matchedAnySource = filter.selectedSources.any { matchesSourceFilter(tx.source, it) }
+                if (!matchedAnySource) return@filter false
+            }
+            if (filter.selectedCategories.isNotEmpty() && tx.category !in filter.selectedCategories) {
+                return@filter false
+            }
+            if (filter.searchQuery.isNotBlank()) {
+                val q = filter.searchQuery.trim()
+                val hit = tx.counterparty.contains(q, ignoreCase = true) ||
+                    tx.note.contains(q, ignoreCase = true) ||
+                    (tx.bankName?.contains(q, ignoreCase = true) == true)
+                if (!hit) return@filter false
+            }
+            true
+        }
+
+        val filteredExp = filtered
+            .filter { it.type == TransactionType.EXPENSE && !it.isExcluded }
+            .sumOf { it.amountCents }
+        val filteredInc = filtered
+            .filter { it.type == TransactionType.INCOME && !it.isExcluded }
+            .sumOf { it.amountCents }
+
+        val categoryStats = validExpenses
+            .groupBy { it.category }
+            .map { (cat, list) ->
+                val sum = list.sumOf { it.amountCents }
+                CategoryStat(
+                    category = cat,
+                    amountCents = sum,
+                    count = list.size,
+                    ratio = if (totalValidExpense > 0L) sum.toFloat() / totalValidExpense.toFloat() else 0f
+                )
+            }
+            .sortedByDescending { it.amountCents }
+
+        val sourceStats = validExpenses
+            .groupBy { sourceGroupLabel(it.source) }
+            .map { (label, list) -> label to list.sumOf { it.amountCents } }
+            .sortedByDescending { it.second }
+
+        val topCounterparties = validExpenses
+            .groupBy { it.counterparty }
+            .map { (party, list) ->
+                CounterpartyStat(
+                    counterparty = party,
+                    amountCents = list.sumOf { it.amountCents },
+                    count = list.size
+                )
+            }
+            .sortedByDescending { it.amountCents }
+            .take(10)
+
+        LedgerUiState(
+            yearMonth = ym,
+            filter = filter,
+            filteredTransactions = filtered,
+            filteredExpenseCents = filteredExp,
+            filteredIncomeCents = filteredInc,
+            monthValidExpenseCents = totalValidExpense,
+            monthValidIncomeCents = totalValidIncome,
+            monthNetExpenseCents = netExpense,
+            monthExcludedExpenseCents = totalExcludedExpense,
+            monthExcludedCount = excludedExpenses.size,
+            monthIncomeTransactions = validIncome,
+            budget = budget,
+            categoryStats = categoryStats,
+            sourceStats = sourceStats,
+            topCounterparties = topCounterparties,
+            monthlySummaries = monthlyMap,
+            allTransactions = allTx,
+            exclusionRules = rules
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = LedgerUiState()
+    )
+
+    fun shiftMonth(delta: Int) {
+        val parts = selectedMonth.value.split("-")
+        val year = parts.getOrNull(0)?.toIntOrNull() ?: return
+        val month = parts.getOrNull(1)?.toIntOrNull() ?: return
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.YEAR, year)
+            set(Calendar.MONTH, month - 1)
+            set(Calendar.DAY_OF_MONTH, 1)
+            add(Calendar.MONTH, delta)
+        }
+        selectedMonth.value = "%04d-%02d".format(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1)
+    }
+
+    fun selectMonth(yearMonth: String) {
+        if (Regex("^\\d{4}-\\d{2}$").matches(yearMonth)) {
+            selectedMonth.value = yearMonth
+        }
+    }
+
+    fun updateSearchQuery(query: String) {
+        filterState.value = filterState.value.copy(searchQuery = query)
+    }
+
+    fun updateTypeFilter(typeFilter: TypeFilter) {
+        filterState.value = filterState.value.copy(typeFilter = typeFilter)
+    }
+
+    fun toggleSourceFilter(source: SourceFilter) {
+        val current = filterState.value.selectedSources
+        val updated = if (source in current) current - source else current + source
+        filterState.value = filterState.value.copy(selectedSources = updated)
+    }
+
+    fun clearSourceFilters() {
+        filterState.value = filterState.value.copy(selectedSources = emptySet())
+    }
+
+    fun toggleCategoryFilter(category: ExpenseCategory) {
+        val current = filterState.value.selectedCategories
+        val updated = if (category in current) current - category else current + category
+        filterState.value = filterState.value.copy(selectedCategories = updated)
+    }
+
+    fun clearCategoryFilters() {
+        filterState.value = filterState.value.copy(selectedCategories = emptySet())
+    }
+
+    fun toggleHideExcluded() {
+        filterState.value = filterState.value.copy(hideExcluded = !filterState.value.hideExcluded)
+    }
+
+    fun addManualTransaction(
+        originalAmount: Double,
+        currency: CurrencyCode,
+        counterparty: String,
+        category: ExpenseCategory,
+        type: TransactionType,
+        note: String
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val snap = ExchangeRateManager.currentSnapshot()
+            val amountCents = ExchangeRateManager.convertToCnyCents(originalAmount, currency, snap)
+            val finalNote = if (currency == CurrencyCode.CNY) {
+                note.trim()
+            } else {
+                val origFmt = if (currency == CurrencyCode.JPY) {
+                    String.format(Locale.US, "%.0f", originalAmount)
+                } else {
+                    String.format(Locale.US, "%.2f", originalAmount)
+                }
+                val rateFmt = if (currency == CurrencyCode.JPY) {
+                    String.format(Locale.US, "%.4f", snap.rateToCny(currency))
+                } else {
+                    String.format(Locale.US, "%.3f", snap.rateToCny(currency))
+                }
+                val fxTag = "原币 ${currency.code} $origFmt (汇率 $rateFmt)"
+                if (note.isBlank()) fxTag else "${note.trim()} · $fxTag"
+            }
+
+            val status = repository.addManualTransaction(
+                amountCents = amountCents,
+                counterparty = counterparty,
+                category = category,
+                type = type,
+                note = finalNote
+            )
+            emitIngestToast("手动记账", status)
+        }
+    }
+
+    fun toggleTransactionExcluded(tx: TransactionEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.toggleTransactionExcluded(tx)
+            _toastMessages.tryEmit(
+                if (tx.isExcluded) "已恢复计入统计：${tx.counterparty}"
+                else "已设为不计入统计：${tx.counterparty}"
+            )
+        }
+    }
+
+    fun excludeCounterpartyByRule(counterparty: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.addExclusionRule(
+                pattern = counterparty,
+                matchType = ExclusionMatchType.CONTAINS,
+                action = ExclusionAction.MARK_EXCLUDED,
+                note = "从流水一键屏蔽",
+                applyToHistory = true
+            )
+            _toastMessages.tryEmit("已将「$counterparty」加入忽略名单并重算历史流水")
+        }
+    }
+
+    fun updateTransactionCategory(tx: TransactionEntity, category: ExpenseCategory) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.updateTransactionCategory(tx, category)
+        }
+    }
+
+    fun deleteTransaction(tx: TransactionEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteTransaction(tx)
+            _toastMessages.tryEmit("已删除记录：${tx.counterparty}")
+        }
+    }
+
+    fun addExclusionRule(
+        pattern: String,
+        matchType: ExclusionMatchType,
+        action: ExclusionAction,
+        note: String
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.addExclusionRule(pattern, matchType, action, note, applyToHistory = true)
+            _toastMessages.tryEmit("已添加忽略规则：$pattern")
+        }
+    }
+
+    fun toggleExclusionRule(rule: ExclusionRuleEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.toggleExclusionRule(rule, reapplyHistory = true)
+        }
+    }
+
+    fun deleteExclusionRule(rule: ExclusionRuleEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteExclusionRule(rule, reapplyHistory = true)
+            _toastMessages.tryEmit("已删除忽略规则：${rule.pattern}")
+        }
+    }
+
+    fun saveBudget(limitCents: Long, alertThresholdPercent: Int) {
+        val ym = selectedMonth.value
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.saveBudget(ym, limitCents, alertThresholdPercent)
+            _toastMessages.tryEmit("已保存 $ym 月度预算")
+        }
+    }
+
+    fun importBillUri(
+        context: Context,
+        uri: Uri,
+        displayName: String,
+        password: String? = null
+    ) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        repository.importBill(displayName, stream, password)
+                    } ?: error("无法打开所选文件")
+                }
+            }
+            result.onSuccess { summary ->
+                _pendingPasswordRequest.value = null
+                if (summary.totalParsed == 0) {
+                    _toastMessages.tryEmit("未在文件中识别到有效账单，请确认是微信或支付宝导出的 Excel/CSV/ZIP 账单")
+                } else {
+                    _toastMessages.tryEmit(formatSummary("账单导入完成", summary))
+                }
+            }.onFailure { err ->
+                when (err) {
+                    is BillPasswordRequiredException -> {
+                        _pendingPasswordRequest.value = PendingBillPasswordRequest(
+                            uri = uri,
+                            displayName = displayName,
+                            wrongPassword = err.wrongPassword
+                        )
+                    }
+                    is UnsupportedLegacyXlsException -> {
+                        _pendingPasswordRequest.value = null
+                        _toastMessages.tryEmit(err.message ?: "暂不支持旧版 .xls 文件，请另存为 .xlsx 后导入")
+                    }
+                    else -> {
+                        _pendingPasswordRequest.value = null
+                        _toastMessages.tryEmit("读取账单失败：${err.message ?: "请确认文件为 Excel(.xlsx) / CSV / ZIP"}")
+                    }
+                }
+            }
+        }
+    }
+
+    fun dismissPasswordRequest() {
+        _pendingPasswordRequest.value = null
+    }
+
+    // ---- 汇率管理 ----
+    fun refreshExchangeRates(context: Context) {
+        if (_exchangeRateState.value.isRefreshing) return
+        viewModelScope.launch {
+            _exchangeRateState.value = _exchangeRateState.value.copy(isRefreshing = true)
+            val result = withContext(Dispatchers.IO) {
+                ExchangeRateManager.fetchLatestOnlineRates(context)
+            }
+            result.onSuccess { snap ->
+                _exchangeRateState.value = ExchangeRateUiState(snapshot = snap, isRefreshing = false)
+                _toastMessages.tryEmit(
+                    "已刷新汇率：1 USD=¥${snap.usdToCny}，1 MYR=¥${snap.myrToCny}，100 JPY=¥${"%.2f".format(snap.jpyToCny * 100)}"
+                )
+            }.onFailure { err ->
+                _exchangeRateState.value = _exchangeRateState.value.copy(isRefreshing = false)
+                _toastMessages.tryEmit("在线汇率刷新失败（${err.message ?: "网络异常"}），当前使用本地汇率")
+            }
+        }
+    }
+
+    fun saveCustomExchangeRates(context: Context, usdToCny: Double, jpyToCny: Double, myrToCny: Double) {
+        if (usdToCny <= 0.0 || jpyToCny <= 0.0 || myrToCny <= 0.0) {
+            _toastMessages.tryEmit("请输入大于 0 的有效汇率数值")
+            return
+        }
+        val snap = ExchangeRateManager.saveCustomRates(context, usdToCny, jpyToCny, myrToCny)
+        _exchangeRateState.value = ExchangeRateUiState(snapshot = snap, isRefreshing = false)
+        _toastMessages.tryEmit("已保存自定义汇率（USD / JPY / MYR）")
+    }
+
+    // ---- App 自动更新 ----
+    fun initUpdateSettings(context: Context) {
+        _exchangeRateState.value = ExchangeRateUiState(snapshot = ExchangeRateManager.init(context))
+        val autoCheck = AppUpdateManager.isAutoCheckEnabled(context)
+        val source = AppUpdateManager.getUpdateSource(context)
+        _updateState.value = _updateState.value.copy(
+            autoCheckEnabled = autoCheck,
+            updateSource = source
+        )
+        if (autoCheck && source.isNotBlank() && !autoUpdateChecked) {
+            autoUpdateChecked = true
+            checkForUpdate(context, manual = false)
+        }
+    }
+
+    fun saveUpdateSettings(context: Context, source: String, autoCheck: Boolean) {
+        AppUpdateManager.setUpdateSource(context, source)
+        AppUpdateManager.setAutoCheckEnabled(context, autoCheck)
+        _updateState.value = _updateState.value.copy(
+            updateSource = source.trim(),
+            autoCheckEnabled = autoCheck
+        )
+        _toastMessages.tryEmit("已保存更新配置")
+    }
+
+    fun checkForUpdate(context: Context, manual: Boolean) {
+        val source = AppUpdateManager.getUpdateSource(context)
+        if (_updateState.value.isChecking || _updateState.value.isDownloading) return
+
+        viewModelScope.launch {
+            _updateState.value = _updateState.value.copy(
+                isChecking = true,
+                statusText = "正在检测新版本..."
+            )
+            val checkResult = withContext(Dispatchers.IO) {
+                AppUpdateManager.checkForUpdate(source)
+            }
+            when (checkResult) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    _updateState.value = _updateState.value.copy(
+                        isChecking = false,
+                        availableUpdate = checkResult.info,
+                        downloadedApk = null,
+                        downloadProgress = 0f,
+                        statusText = "发现新版本 v${checkResult.info.versionName}"
+                    )
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    _updateState.value = _updateState.value.copy(
+                        isChecking = false,
+                        statusText = "当前已是最新版本 (v${checkResult.currentVersion})"
+                    )
+                    if (manual) {
+                        _toastMessages.tryEmit("当前已是最新版本 v${checkResult.currentVersion}")
+                    }
+                }
+                is UpdateCheckResult.NotConfigured -> {
+                    _updateState.value = _updateState.value.copy(
+                        isChecking = false,
+                        statusText = "尚未配置更新源"
+                    )
+                    if (manual) {
+                        _toastMessages.tryEmit(checkResult.hint)
+                    }
+                }
+                is UpdateCheckResult.Error -> {
+                    _updateState.value = _updateState.value.copy(
+                        isChecking = false,
+                        statusText = checkResult.message
+                    )
+                    if (manual) {
+                        _toastMessages.tryEmit(checkResult.message)
+                    }
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate(context: Context) {
+        val update = _updateState.value.availableUpdate ?: return
+        if (_updateState.value.isDownloading) return
+
+        viewModelScope.launch {
+            _updateState.value = _updateState.value.copy(
+                isDownloading = true,
+                downloadProgress = 0f,
+                statusText = "正在下载 v${update.versionName}..."
+            )
+            val downloadResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    AppUpdateManager.downloadApk(
+                        context = context,
+                        apkUrl = update.apkUrl,
+                        versionName = update.versionName
+                    ) { downloaded, total ->
+                        val progress = if (total > 0L) {
+                            (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            -1f
+                        }
+                        _updateState.value = _updateState.value.copy(
+                            downloadProgress = progress
+                        )
+                    }
+                }
+            }
+            downloadResult.onSuccess { apkFile ->
+                _updateState.value = _updateState.value.copy(
+                    isDownloading = false,
+                    downloadProgress = 1f,
+                    downloadedApk = apkFile,
+                    statusText = "下载完成，准备安装"
+                )
+                val launched = AppUpdateManager.installApk(context, apkFile)
+                if (!launched) {
+                    _toastMessages.tryEmit("请先在系统设置中允许「星记账」安装未知应用，返回后点击「立即安装」")
+                }
+            }.onFailure { err ->
+                _updateState.value = _updateState.value.copy(
+                    isDownloading = false,
+                    statusText = "下载失败：${err.message ?: "请检查网络"}"
+                )
+                _toastMessages.tryEmit("下载更新失败：${err.message ?: "请稍后重试"}")
+            }
+        }
+    }
+
+    fun installDownloadedApk(context: Context) {
+        val apk = _updateState.value.downloadedApk ?: return
+        val launched = AppUpdateManager.installApk(context, apk)
+        if (!launched) {
+            _toastMessages.tryEmit("请先允许「星记账」安装未知应用，再点击安装")
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        if (!_updateState.value.isDownloading) {
+            _updateState.value = _updateState.value.copy(availableUpdate = null)
+        }
+    }
+
+    fun scanRecentSms(context: Context, days: Int = 30) {
+        viewModelScope.launch {
+            val summary = withContext(Dispatchers.IO) {
+                runCatching {
+                    SmsHistoryScanner.scanRecentDays(context, repository, days)
+                }.getOrNull()
+            }
+            if (summary == null) {
+                _toastMessages.tryEmit("读取短信失败，请先授予短信读取权限")
+            } else {
+                _toastMessages.tryEmit(formatSummary("近${days}天农行短信扫描完成", summary))
+            }
+        }
+    }
+
+    fun resetAndRescanSms(context: Context, days: Int = 90) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val deleted = repository.clearCreditCardSmsTransactions()
+                    val summary = SmsHistoryScanner.scanRecentDays(context, repository, days)
+                    deleted to summary
+                }.getOrNull()
+            }
+            if (result == null) {
+                _toastMessages.tryEmit("重扫短信失败，请先授予短信读取权限")
+            } else {
+                val (deleted, summary) = result
+                _toastMessages.tryEmit("已清理旧短信 $deleted 笔，${formatSummary("重扫近${days}天农行短信", summary)}")
+            }
+        }
+    }
+
+    fun simulateSampleCapture(sampleType: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val parsed = when (sampleType) {
+                "wechat" -> NotificationParser.parse(
+                    packageName = NotificationParser.WECHAT_PACKAGE,
+                    title = "微信支付",
+                    content = "你已向瑞幸咖啡付款19.80元",
+                    timestampMs = now
+                )
+                "alipay" -> NotificationParser.parse(
+                    packageName = NotificationParser.ALIPAY_PACKAGE,
+                    title = "支付宝通知",
+                    content = "你通过支付宝向美团外卖付款36.50元",
+                    timestampMs = now
+                )
+                "abc_myr" -> CreditCardSmsParser.parse(
+                    sender = "1069095599",
+                    body = "【中国农业银行】您7898的信用卡(附属卡)12月9日9:59消费14.20马来西亚林吉特，可用余额5368.10美元，如有外币欠款以入账为准。",
+                    timestampMs = now
+                )
+                else -> CreditCardSmsParser.parse(
+                    sender = "95599",
+                    body = "【中国农业银行】您尾号8848的信用卡于今日在山姆会员商店完成网上消费交易人民币268.00元。",
+                    timestampMs = now
+                )
+            }
+            if (parsed == null) {
+                _toastMessages.tryEmit("模拟解析失败")
+            } else {
+                val status = repository.ingestParsed(parsed)
+                emitIngestToast("模拟采集(${parsed.counterparty})", status)
+            }
+        }
+    }
+
+    private fun emitIngestToast(prefix: String, status: IngestStatus) {
+        val msg = when (status) {
+            IngestStatus.INSERTED -> "$prefix：已入账"
+            IngestStatus.INSERTED_EXCLUDED -> "$prefix：命中忽略规则，已标为不计入统计"
+            IngestStatus.SKIPPED_DUPLICATE -> "$prefix：检测到重复记录，已自动跳过"
+            IngestStatus.DROPPED_BY_RULE -> "$prefix：命中忽略规则，已直接拦截不入账"
+        }
+        _toastMessages.tryEmit(msg)
+    }
+
+    private fun formatSummary(title: String, s: ImportSummary): String {
+        return "$title：解析${s.totalParsed}笔，新增${s.inserted}笔（不计入${s.markedExcluded}笔），去重${s.skippedDuplicate}笔，拦截${s.droppedByRule}笔"
+    }
+
+    private fun matchesSourceFilter(source: TransactionSource, filter: SourceFilter): Boolean {
+        return when (filter) {
+            SourceFilter.WECHAT -> source == TransactionSource.WECHAT_NOTIFICATION || source == TransactionSource.WECHAT_BILL_IMPORT
+            SourceFilter.ALIPAY -> source == TransactionSource.ALIPAY_NOTIFICATION || source == TransactionSource.ALIPAY_BILL_IMPORT
+            SourceFilter.CREDIT_CARD -> source == TransactionSource.CREDIT_CARD_SMS
+            SourceFilter.MANUAL -> source == TransactionSource.MANUAL
+        }
+    }
+
+    private fun sourceGroupLabel(source: TransactionSource): String = when (source) {
+        TransactionSource.WECHAT_NOTIFICATION, TransactionSource.WECHAT_BILL_IMPORT -> "微信"
+        TransactionSource.ALIPAY_NOTIFICATION, TransactionSource.ALIPAY_BILL_IMPORT -> "支付宝"
+        TransactionSource.CREDIT_CARD_SMS -> "农行信用卡"
+        TransactionSource.MANUAL -> "手动记账"
+    }
+
+    class Factory(private val repository: LedgerRepository) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return LedgerViewModel(repository) as T
+        }
+    }
+}
+
+fun currentYearMonth(): String {
+    val cal = Calendar.getInstance()
+    return "%04d-%02d".format(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1)
+}
+
+fun timestampToYearMonth(timestampMs: Long): String {
+    val cal = Calendar.getInstance().apply { timeInMillis = timestampMs }
+    return "%04d-%02d".format(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1)
+}
+
+private fun monthRangeMs(yearMonth: String): Pair<Long, Long> {
+    val parts = yearMonth.split("-")
+    val year = parts.getOrNull(0)?.toIntOrNull() ?: Calendar.getInstance().get(Calendar.YEAR)
+    val month = (parts.getOrNull(1)?.toIntOrNull() ?: 1) - 1
+    val cal = Calendar.getInstance().apply {
+        set(Calendar.YEAR, year)
+        set(Calendar.MONTH, month)
+        set(Calendar.DAY_OF_MONTH, 1)
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    val start = cal.timeInMillis
+    cal.add(Calendar.MONTH, 1)
+    return start to cal.timeInMillis
+}

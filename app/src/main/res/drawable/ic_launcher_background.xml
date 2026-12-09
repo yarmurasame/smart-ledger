@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 深邃星空紫蓝渐变底 -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="10"
+                android:startY="6"
+                android:endX="98"
+                android:endY="102"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FF1E1B4B" />
+                <item android:offset="0.52" android:color="#FF3730A3" />
+                <item android:offset="1.0" android:color="#FF6D28D9" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 右上角柔和星云光晕 -->
+    <path android:pathData="M86,22m-34,0a34,34 0,1 1,68 0a34,34 0,1 1,-68 0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="86"
+                android:centerY="22"
+                android:gradientRadius="34"
+                android:type="radial">
+                <item android:offset="0.0" android:color="#5538BDF8" />
+                <item android:offset="1.0" android:color="#0038BDF8" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 左下角柔和紫粉微光 -->
+    <path android:pathData="M20,88m-30,0a30,30 0,1 1,60 0a30,30 0,1 1,-60 0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="20"
+                android:centerY="88"
+                android:gradientRadius="30"
+                android:type="radial">
+                <item android:offset="0.0" android:color="#44C084FC" />
+                <item android:offset="1.0" android:color="#00C084FC" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

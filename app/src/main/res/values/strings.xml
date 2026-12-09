@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">星记账</string>
+    <string name="notification_listener_label">星记账自动记账通知监听</string>
+</resources>

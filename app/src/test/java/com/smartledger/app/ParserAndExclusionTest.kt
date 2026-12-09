@@ -1,0 +1,429 @@
+package com.smartledger.app
+
+import com.smartledger.app.data.model.ExclusionAction
+import com.smartledger.app.data.model.ExclusionMatchType
+import com.smartledger.app.data.model.ExclusionRuleEntity
+import com.smartledger.app.data.model.ExpenseCategory
+import com.smartledger.app.data.model.TransactionSource
+import com.smartledger.app.data.model.TransactionType
+import com.smartledger.app.domain.currency.CurrencyCode
+import com.smartledger.app.domain.currency.ExchangeRateManager
+import com.smartledger.app.domain.currency.ExchangeRatesSnapshot
+import com.smartledger.app.domain.parser.AmountParser
+import com.smartledger.app.domain.parser.BillImportParser
+import com.smartledger.app.domain.parser.BillPasswordRequiredException
+import com.smartledger.app.domain.parser.CategoryClassifier
+import com.smartledger.app.domain.parser.CreditCardSmsParser
+import com.smartledger.app.domain.parser.DedupKeyGenerator
+import com.smartledger.app.domain.parser.ExclusionMatcher
+import com.smartledger.app.domain.parser.NotificationParser
+import com.smartledger.app.update.AppUpdateManager
+import net.lingala.zip4j.io.outputstream.ZipOutputStream as Zip4jOutputStream
+import net.lingala.zip4j.model.ZipParameters
+import net.lingala.zip4j.model.enums.EncryptionMethod
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+class ParserAndExclusionTest {
+
+    @Test
+    fun parseWeChatAndAlipayNotifications() {
+        val wx = NotificationParser.parse(
+            packageName = NotificationParser.WECHAT_PACKAGE,
+            title = "微信支付",
+            content = "你已向瑞幸咖啡付款19.80元",
+            timestampMs = 1733630400000L
+        )
+        assertNotNull(wx)
+        assertEquals(1980L, wx!!.amountCents)
+        assertEquals("瑞幸咖啡", wx.counterparty)
+        assertEquals(ExpenseCategory.DINING, wx.category)
+        assertEquals(TransactionSource.WECHAT_NOTIFICATION, wx.source)
+
+        // 普通好友聊天包含金额，不应被误识别为支付通知
+        val chat = NotificationParser.parse(
+            packageName = NotificationParser.WECHAT_PACKAGE,
+            title = "张三",
+            content = "中午吃饭花了50元"
+        )
+        assertNull(chat)
+
+        val ali = NotificationParser.parse(
+            packageName = NotificationParser.ALIPAY_PACKAGE,
+            title = "支付宝通知",
+            content = "你通过支付宝向滴滴出行付款1528.50元"
+        )
+        assertNotNull(ali)
+        assertEquals(152850L, ali!!.amountCents)
+        assertEquals("滴滴出行", ali.counterparty)
+        assertEquals(ExpenseCategory.TRANSPORT, ali.category)
+    }
+
+    @Test
+    fun parseAgriculturalBankSmsOnlyAndConvertForeignCurrency() {
+        val rates = ExchangeRatesSnapshot(
+            usdToCny = 7.20,
+            jpyToCny = 0.05,
+            myrToCny = 1.60
+        )
+
+        // 1. 中国农业银行人民币消费应正常采集
+        val abcCny = CreditCardSmsParser.parse(
+            sender = "95599",
+            body = "【中国农业银行】您尾号8848的信用卡于12月08日在山姆会员商店完成网上消费交易人民币268.50元。",
+            ratesSnapshot = rates
+        )
+        assertNotNull(abcCny)
+        assertEquals(26850L, abcCny!!.amountCents)
+        assertEquals("8848", abcCny.cardLast4)
+        assertEquals("中国农业银行", abcCny.bankName)
+        assertEquals("山姆会员商店", abcCny.counterparty)
+        assertEquals(ExpenseCategory.GROCERIES, abcCny.category)
+
+        // 2. 真实农行马来西亚林吉特消费（后跟美元可用余额，绝不能把5371.53美元当成支出！）
+        val realAbcMyr1 = CreditCardSmsParser.parse(
+            sender = "1069095599",
+            body = "【中国农业银行】您7898的信用卡(附属卡)12月8日11:24消费9.20马来西亚林吉特，可用余额5371.53美元，如有外币欠款以入账为准。",
+            ratesSnapshot = rates
+        )
+        assertNotNull(realAbcMyr1)
+        assertEquals(1472L, realAbcMyr1!!.amountCents) // 9.20 * 1.60 = 14.72 元
+        assertEquals("7898", realAbcMyr1.cardLast4)
+        assertEquals("农业银行(7898)消费", realAbcMyr1.counterparty)
+        assertTrue(realAbcMyr1.note.contains("MYR 9.20"))
+        assertFalse(realAbcMyr1.note.contains("USD"))
+
+        val realAbcMyr2 = CreditCardSmsParser.parse(
+            sender = "1069095599",
+            body = "【中国农业银行】您7898的信用卡(附属卡)12月9日9:59消费14.20马来西亚林吉特，可用余额5368.10美元，如有外币欠款以入账为准。",
+            ratesSnapshot = rates
+        )
+        assertNotNull(realAbcMyr2)
+        assertEquals(2272L, realAbcMyr2!!.amountCents) // 14.20 * 1.60 = 22.72 元
+        assertEquals("7898", realAbcMyr2.cardLast4)
+
+        // 2b. 真实农行返现短信必须忽略不计入
+        val realAbcCashback = CreditCardSmsParser.parse(
+            sender = "1069095599",
+            body = "【中国农业银行】您尾号7898的信用卡(附属卡)12月8日20:21返现1.00美元，戳go.abchina.com/k/A9D查询可用余额。",
+            ratesSnapshot = rates
+        )
+        assertNull(realAbcCashback)
+
+        // 2c. 其他外币（马币 / 美元 / 日元）与带余额场景测试
+        val abcMyr = CreditCardSmsParser.parse(
+            sender = "95599",
+            body = "【中国农业银行】您尾号8848的信用卡于12月08日在GRAB消费马币25.00元，可用余额3200.00美元。",
+            ratesSnapshot = rates
+        )
+        assertNotNull(abcMyr)
+        assertEquals(4000L, abcMyr!!.amountCents) // 25.00 * 1.60 = 40.00 元
+        assertTrue(abcMyr.note.contains("MYR 25.00"))
+
+        val abcUsd = CreditCardSmsParser.parse(
+            sender = "95599",
+            body = "【中国农业银行】您尾号8848信用卡在Amazon消费美元10.00，可用余额5000.00美元。",
+            ratesSnapshot = rates
+        )
+        assertNotNull(abcUsd)
+        assertEquals(7200L, abcUsd!!.amountCents) // 10.00 * 7.20 = 72.00 元
+        assertTrue(abcUsd.note.contains("USD 10.00"))
+
+        val abcJpy = CreditCardSmsParser.parse(
+            sender = "95599",
+            body = "【中国农业银行】您尾号8848信用卡在LAWSON消费日元2000，可用余额5000.00美元。",
+            ratesSnapshot = rates
+        )
+        assertNotNull(abcJpy)
+        assertEquals(10000L, abcJpy!!.amountCents) // 2000 * 0.05 = 100.00 元
+        assertTrue(abcJpy.note.contains("JPY 2000"))
+
+        // 3. 其他银行（招行、工行等）消费短信一律不采集
+        val cmb = CreditCardSmsParser.parse(
+            sender = "95555",
+            body = "【招商银行】您尾号8848的信用卡于12月08日在山姆会员商店消费人民币268.50元。",
+            ratesSnapshot = rates
+        )
+        assertNull(cmb)
+
+        val icbc = CreditCardSmsParser.parse(
+            sender = "95588",
+            body = "【工商银行】您尾号1234的信用卡消费人民币120.00元。",
+            ratesSnapshot = rates
+        )
+        assertNull(icbc)
+
+        // 4. 农行验证码与还款通知必须过滤
+        val otp = CreditCardSmsParser.parse(
+            sender = "95599",
+            body = "【中国农业银行】验证码123456，您正在支付100.00元，请勿泄露。",
+            ratesSnapshot = rates
+        )
+        assertNull(otp)
+
+        val repay = CreditCardSmsParser.parse(
+            sender = "95599",
+            body = "【中国农业银行】您尾号1234的信用卡已还款3500.00元。",
+            ratesSnapshot = rates
+        )
+        assertNull(repay)
+    }
+
+    @Test
+    fun parseOnlineExchangeRatesAndConvertCurrencies() {
+        val sampleJson = """
+            {"result":"success","base_code":"CNY","rates":{"USD":0.1388888889,"JPY":20.0,"MYR":0.625}}
+        """.trimIndent()
+        val parsed = ExchangeRateManager.parseRatesJson(sampleJson)
+        assertNotNull(parsed)
+        val (usdToCny, jpyToCny, myrToCny) = parsed!!
+        assertEquals(7.20, usdToCny, 0.01)
+        assertEquals(0.05, jpyToCny, 0.001)
+        assertEquals(1.60, myrToCny, 0.01)
+
+        val snap = ExchangeRatesSnapshot(usdToCny = 7.20, jpyToCny = 0.05, myrToCny = 1.60)
+        assertEquals(7200L, ExchangeRateManager.convertToCnyCents(10.0, CurrencyCode.USD, snap))
+        assertEquals(500L, ExchangeRateManager.convertToCnyCents(100.0, CurrencyCode.JPY, snap))
+        assertEquals(16000L, ExchangeRateManager.convertToCnyCents(100.0, CurrencyCode.MYR, snap))
+        assertEquals(100.0, ExchangeRateManager.convertCnyTo(160.0, CurrencyCode.MYR, snap), 0.01)
+    }
+
+    @Test
+    fun parseWeChatCsvBillAndSkipRefund() {
+        val csv = """
+            微信支付账单明细
+            导出时间：2026-12-08
+            ----------------------
+            交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态
+            2026-12-08 09:15:00,商户消费,星巴克咖啡,拿铁,支出,¥36.00,零钱,支付成功
+            2026-12-08 10:00:00,商户消费,淘宝商家,耳机,支出,¥199.00,招商银行(8848),已全额退款
+            2026-12-08 12:30:00,转入零钱通,零钱通,转入,/,¥500.00,零钱,支付成功
+        """.trimIndent()
+
+        val list = BillImportParser.parseCsvText(csv, "微信支付账单.csv")
+        assertEquals(1, list.size)
+        assertEquals("星巴克咖啡", list[0].counterparty)
+        assertEquals(3600L, list[0].amountCents)
+        assertEquals(TransactionType.EXPENSE, list[0].type)
+    }
+
+    @Test
+    fun matchCounterpartyExclusionRules() {
+        val rules = listOf(
+            ExclusionRuleEntity(
+                id = 1,
+                pattern = "零钱通",
+                matchType = ExclusionMatchType.CONTAINS,
+                action = ExclusionAction.MARK_EXCLUDED,
+                enabled = true
+            ),
+            ExclusionRuleEntity(
+                id = 2,
+                pattern = "公司报销专用",
+                matchType = ExclusionMatchType.EXACT,
+                action = ExclusionAction.DROP_ON_CAPTURE,
+                enabled = true
+            ),
+            ExclusionRuleEntity(
+                id = 3,
+                pattern = "^测试商户\\d+$",
+                matchType = ExclusionMatchType.REGEX,
+                action = ExclusionAction.MARK_EXCLUDED,
+                enabled = true
+            ),
+            ExclusionRuleEntity(
+                id = 4,
+                pattern = "瑞幸咖啡",
+                matchType = ExclusionMatchType.CONTAINS,
+                action = ExclusionAction.MARK_EXCLUDED,
+                enabled = false
+            )
+        )
+
+        assertEquals(1L, ExclusionMatcher.findMatchingRule("转入零钱通", rules)?.id)
+        assertEquals(2L, ExclusionMatcher.findMatchingRule("公司报销专用", rules)?.id)
+        assertNull(ExclusionMatcher.findMatchingRule("公司报销专用店", rules))
+        assertEquals(3L, ExclusionMatcher.findMatchingRule("测试商户007", rules)?.id)
+        // 已禁用的规则不应生效
+        assertNull(ExclusionMatcher.findMatchingRule("瑞幸咖啡", rules))
+    }
+
+    @Test
+    fun amountParserAndDedupKeyStability() {
+        assertEquals(123456L, AmountParser.parseToCents("¥1,234.56"))
+        assertEquals("1234.56", AmountParser.formatCents(123456L))
+        assertEquals(ExpenseCategory.HOUSING, CategoryClassifier.classify("国家电网电费"))
+
+        val k1 = DedupKeyGenerator.generate(
+            TransactionSource.WECHAT_NOTIFICATION, 1980L, "瑞幸咖啡", 1733630410000L
+        )
+        val k2 = DedupKeyGenerator.generate(
+            TransactionSource.WECHAT_NOTIFICATION, 1980L, "瑞幸咖啡 ", 1733630425000L
+        )
+        assertEquals(k1, k2)
+    }
+
+    @Test
+    fun parseWeChatXlsxAndEncryptedZipBill() {
+        val xlsxBytes = buildSampleWeChatXlsx()
+        val directList = BillImportParser.parseBytes("微信支付账单流水文件.xlsx", xlsxBytes)
+        assertEquals(2, directList.size)
+        assertEquals("瑞幸咖啡", directList[0].counterparty)
+        assertEquals(1980L, directList[0].amountCents)
+        assertEquals(TransactionSource.WECHAT_BILL_IMPORT, directList[0].source)
+        assertEquals("山姆会员商店", directList[1].counterparty)
+        assertEquals(26850L, directList[1].amountCents)
+        assertTrue(directList[1].note.contains("周末采购"))
+
+        // 打包成微信风格的加密 ZIP（6位数字密码）
+        val encryptedZip = ByteArrayOutputStream().use { bos ->
+            Zip4jOutputStream(bos, "123456".toCharArray()).use { zos ->
+                val params = ZipParameters().apply {
+                    fileNameInZip = "微信支付账单流水文件.xlsx"
+                    isEncryptFiles = true
+                    encryptionMethod = EncryptionMethod.ZIP_STANDARD
+                }
+                zos.putNextEntry(params)
+                zos.write(xlsxBytes)
+                zos.closeEntry()
+            }
+            bos.toByteArray()
+        }
+
+        // 不传密码应抛出 BillPasswordRequiredException
+        try {
+            BillImportParser.parseBytes("微信支付账单.zip", encryptedZip)
+            fail("Expected BillPasswordRequiredException")
+        } catch (e: BillPasswordRequiredException) {
+            assertFalse(e.wrongPassword)
+        }
+
+        // 传入正确密码应成功解密并解析内部 Excel
+        val decryptedList = BillImportParser.parseBytes("微信支付账单.zip", encryptedZip, password = "123456")
+        assertEquals(2, decryptedList.size)
+        assertEquals("瑞幸咖啡", decryptedList[0].counterparty)
+    }
+
+    @Test
+    fun parseUpdateManifestsAndCompareVersions() {
+        val githubJson = """
+            {
+              "tag_name": "v1.2.0",
+              "body": "1. 适配微信 Excel 账单\n2. 新增自动更新",
+              "assets": [
+                {"name": "checksums.txt", "browser_download_url": "https://example.com/checksums.txt"},
+                {"name": "smart-ledger-v1.2.0.apk", "browser_download_url": "https://example.com/smart-ledger-v1.2.0.apk"}
+              ]
+            }
+        """.trimIndent()
+        val ghInfo = AppUpdateManager.parseUpdateInfo(githubJson)
+        assertNotNull(ghInfo)
+        assertEquals("1.2.0", ghInfo!!.versionName)
+        assertEquals("https://example.com/smart-ledger-v1.2.0.apk", ghInfo.apkUrl)
+
+        val customJson = """
+            {
+              "versionCode": 3,
+              "versionName": "1.2.1",
+              "apkUrl": "http://192.168.1.10:8080/smart-ledger.apk",
+              "releaseNotes": "局域网测试更新包"
+            }
+        """.trimIndent()
+        val customInfo = AppUpdateManager.parseUpdateInfo(customJson)
+        assertNotNull(customInfo)
+        assertEquals(3, customInfo!!.versionCode)
+        assertEquals("1.2.1", customInfo.versionName)
+
+        assertTrue(AppUpdateManager.isNewerVersion("1.2.0", null, "1.1.0", 2))
+        assertTrue(AppUpdateManager.isNewerVersion("1.1.0", 3, "1.1.0", 2))
+        assertFalse(AppUpdateManager.isNewerVersion("1.1.0", 2, "1.1.0", 2))
+        assertFalse(AppUpdateManager.isNewerVersion("1.0.9", 1, "1.1.0", 2))
+        assertEquals(
+            "https://api.github.com/repos/demo/smart-ledger/releases/latest",
+            AppUpdateManager.normalizeSourceUrl("demo/smart-ledger")
+        )
+    }
+
+    private fun buildSampleWeChatXlsx(): ByteArray {
+        val sharedStringsXml = """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="12" uniqueCount="12">
+              <si><t>微信支付账单明细</t></si>
+              <si><t>交易时间</t></si>
+              <si><t>交易类型</t></si>
+              <si><t>交易对方</t></si>
+              <si><t>商品</t></si>
+              <si><t>收/支</t></si>
+              <si><t>金额(元)</t></si>
+              <si><t>支付方式</t></si>
+              <si><t>当前状态</t></si>
+              <si><t>备注</t></si>
+              <si><t>瑞幸咖啡</t></si>
+              <si><t>支出</t></si>
+            </sst>
+        """.trimIndent()
+
+        // 第 1 行标题，第 2 行表头，第 3 行字符串时间+sharedString，第 4 行 Excel 序列号日期+inlineStr 富文本
+        val sheet1Xml = """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+              <sheetData>
+                <row r="1"><c r="A1" t="s"><v>0</v></c></row>
+                <row r="2">
+                  <c r="A2" t="s"><v>1</v></c>
+                  <c r="B2" t="s"><v>2</v></c>
+                  <c r="C2" t="s"><v>3</v></c>
+                  <c r="D2" t="s"><v>4</v></c>
+                  <c r="E2" t="s"><v>5</v></c>
+                  <c r="F2" t="s"><v>6</v></c>
+                  <c r="G2" t="s"><v>7</v></c>
+                  <c r="H2" t="s"><v>8</v></c>
+                  <c r="I2" t="s"><v>9</v></c>
+                </row>
+                <row r="3">
+                  <c r="A3" t="inlineStr"><is><t>2026-12-08 09:15:00</t></is></c>
+                  <c r="B3" t="inlineStr"><is><t>商户消费</t></is></c>
+                  <c r="C3" t="s"><v>10</v></c>
+                  <c r="D3" t="inlineStr"><is><t>生椰拿铁</t></is></c>
+                  <c r="E3" t="s"><v>11</v></c>
+                  <c r="F3" t="inlineStr"><is><t>¥19.80</t></is></c>
+                  <c r="G3" t="inlineStr"><is><t>零钱</t></is></c>
+                  <c r="H3" t="inlineStr"><is><t>支付成功</t></is></c>
+                  <c r="I3" t="inlineStr"><is><t>/</t></is></c>
+                </row>
+                <row r="4">
+                  <c r="A4"><v>46364.5</v></c>
+                  <c r="B4" t="inlineStr"><is><t>商户消费</t></is></c>
+                  <c r="C4" t="inlineStr"><is><r><t>山姆</t></r><r><t>会员商店</t></r></is></c>
+                  <c r="D4" t="inlineStr"><is><t>日用品</t></is></c>
+                  <c r="E4" t="s"><v>11</v></c>
+                  <c r="F4"><v>268.50</v></c>
+                  <c r="G4" t="inlineStr"><is><t>招商银行(8848)</t></is></c>
+                  <c r="H4" t="inlineStr"><is><t>支付成功</t></is></c>
+                  <c r="I4" t="inlineStr"><is><t>周末采购</t></is></c>
+                </row>
+              </sheetData>
+            </worksheet>
+        """.trimIndent()
+
+        return ByteArrayOutputStream().use { bos ->
+            ZipOutputStream(bos).use { zos ->
+                zos.putNextEntry(ZipEntry("xl/sharedStrings.xml"))
+                zos.write(sharedStringsXml.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("xl/worksheets/sheet1.xml"))
+                zos.write(sheet1Xml.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+            bos.toByteArray()
+        }
+    }
+}
