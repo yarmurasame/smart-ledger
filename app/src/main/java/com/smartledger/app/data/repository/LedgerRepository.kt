@@ -122,6 +122,11 @@ class LedgerRepository(
         val duplicateTarget = existingNear ?: existingCrossChannel
 
         if (duplicateTarget != null) {
+            // 同渠道 25 秒内「通知监听 + 无障碍读屏」互补捕获：直接静默合并，绝不弹重复确认，并自动升级为更具体的商户名
+            if (shouldAutoMergeDualCapture(duplicateTarget, normalizedParsed)) {
+                mergeDualCaptureIntoExisting(duplicateTarget, normalizedParsed)
+                return IngestStatus.SKIPPED_DUPLICATE
+            }
             val reason = when {
                 existingExact != null ->
                     "与已有记录完全相同（同分钟同商户同金额）"
@@ -168,6 +173,65 @@ class LedgerRepository(
         }
 
         return if (isExcluded) IngestStatus.INSERTED_EXCLUDED else IngestStatus.INSERTED
+    }
+
+    /**
+     * 将同渠道「通知监听 + 无障碍屏幕采集」的更优信息合并回库内已有记录：
+     * 例如通知先记下泛化名称「支付宝商户」，1 秒后读屏拿到真实商户「BILIBILI GAME」，自动升级商户名与分类。
+     */
+    private suspend fun mergeDualCaptureIntoExisting(
+        existing: TransactionEntity,
+        incoming: ParsedTransaction
+    ) {
+        val preferIncomingParty = isGenericCounterparty(existing.counterparty) &&
+            !isGenericCounterparty(incoming.counterparty)
+        val mergedParty = if (preferIncomingParty) incoming.counterparty.trim() else existing.counterparty
+
+        val mergedCategory = if (preferIncomingParty) {
+            val customRuleCat = categoryRuleDao.findByCounterparty(mergedParty)?.category
+            customRuleCat ?: incoming.category ?: CategoryClassifier.classify(mergedParty, incoming.note)
+        } else {
+            existing.category
+        }
+
+        val mergedNote = when {
+            existing.note.isBlank() -> incoming.note
+            incoming.note.isBlank() || existing.note.contains(incoming.note) -> existing.note
+            else -> "${existing.note} · ${incoming.note}"
+        }
+        val mergedRaw = if (incoming.rawText.length > existing.rawText.length) {
+            incoming.rawText
+        } else {
+            existing.rawText
+        }
+
+        val enabledRules = exclusionRuleDao.getEnabledRules()
+        val matchedRule = ExclusionMatcher.findMatchingRule(
+            counterparty = mergedParty,
+            rules = enabledRules,
+            note = mergedNote
+        )
+        val mergedExcluded = existing.isExcluded || matchedRule != null
+        val mergedExcludedReason = existing.excludedReason ?: matchedRule?.let { "规则排除：${it.pattern}" }
+
+        if (
+            mergedParty != existing.counterparty ||
+            mergedCategory != existing.category ||
+            mergedNote != existing.note ||
+            mergedRaw != existing.rawText ||
+            mergedExcluded != existing.isExcluded
+        ) {
+            transactionDao.update(
+                existing.copy(
+                    counterparty = mergedParty,
+                    category = mergedCategory,
+                    note = mergedNote,
+                    rawText = mergedRaw,
+                    isExcluded = mergedExcluded,
+                    excludedReason = mergedExcludedReason
+                )
+            )
+        }
     }
 
     private suspend fun enqueuePendingDuplicate(
@@ -515,6 +579,39 @@ class LedgerRepository(
     }
 
     companion object {
+        private const val DUAL_CAPTURE_MERGE_WINDOW_MS = 25_000L
+
+        private val genericCounterparties = setOf(
+            "支付宝商户", "支付宝消费", "微信商户", "微信支付",
+            "tng 商户", "tng消费", "中国银行消费", "支付消费", "手动记账"
+        )
+
+        internal fun isScreenCaptureRecord(note: String, rawText: String): Boolean {
+            return rawText.startsWith("[屏幕采集]") || note.contains("屏幕自动采集")
+        }
+
+        internal fun isGenericCounterparty(name: String): Boolean {
+            val trimmed = name.trim().lowercase(Locale.US)
+            return trimmed.isEmpty() || trimmed in genericCounterparties
+        }
+
+        /**
+         * 判定两条记录是否为「同渠道 25 秒内通知监听 + 无障碍屏幕采集」捕获的同一笔支付。
+         */
+        internal fun shouldAutoMergeDualCapture(
+            existing: TransactionEntity,
+            incoming: ParsedTransaction
+        ): Boolean {
+            if (existing.source != incoming.source) return false
+            if (existing.amountCents != incoming.amountCents) return false
+            if (existing.type != incoming.type) return false
+            if (kotlin.math.abs(existing.timestamp - incoming.timestamp) > DUAL_CAPTURE_MERGE_WINDOW_MS) return false
+
+            val existingIsScreen = isScreenCaptureRecord(existing.note, existing.rawText)
+            val incomingIsScreen = isScreenCaptureRecord(incoming.note, incoming.rawText)
+            return existingIsScreen != incomingIsScreen
+        }
+
         fun monthBounds(timestampMs: Long): Triple<String, Long, Long> {
             val cal = Calendar.getInstance().apply { timeInMillis = timestampMs }
             val year = cal.get(Calendar.YEAR)

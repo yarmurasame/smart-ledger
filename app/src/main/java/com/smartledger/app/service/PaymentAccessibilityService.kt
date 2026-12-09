@@ -45,6 +45,8 @@ class PaymentAccessibilityService : AccessibilityService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingScanRunnable: Runnable? = null
+    private var lastImmediateScanMs: Long = 0L
+    private var lastSkipLogMs: Long = 0L
 
     /** 90 秒内防重缓存：避免支付成功页动画刷新或切回前台时重复写入 */
     private val recentCaptured = LinkedHashMap<String, Long>()
@@ -80,8 +82,18 @@ class PaymentAccessibilityService : AccessibilityService() {
             // 严格隔离隐私：只处理监控的 4 类支付 App，其他应用直接返回
             if (!NotificationParser.isWatchedPackage(pkg)) return
 
+            val now = System.currentTimeMillis()
+            val isWindowSwitch = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+            // 立即采样（Leading）：窗口切换或距上次采样 >= 180ms 时立刻拍一次，抓住微信游戏/小程序一闪而过的支付成功页
+            if (isWindowSwitch || now - lastImmediateScanMs >= LEADING_SCAN_INTERVAL_MS) {
+                lastImmediateScanMs = now
+                captureSnapshotAndProcess(pkg)
+            }
+
+            // 尾随复查（Trailing）：补齐金额/商户晚 150-220ms 才渲染完的场景
             pendingScanRunnable?.let { mainHandler.removeCallbacks(it) }
             val task = Runnable {
+                lastImmediateScanMs = System.currentTimeMillis()
                 captureSnapshotAndProcess(pkg)
             }
             pendingScanRunnable = task
@@ -137,7 +149,28 @@ class PaymentAccessibilityService : AccessibilityService() {
         } catch (_: Throwable) {
             return
         }
-        val parsed = result.transaction ?: return
+        val parsed = result.transaction
+        if (parsed == null) {
+            // 若页面含明显支付成功/付款提示但被过滤跳过，节流记录一条诊断日志便于真机排查
+            val joined = texts.joinToString(" | ")
+            val looksLikePayPage = joined.contains("支付成功") ||
+                joined.contains("付款成功") ||
+                joined.contains("已支付") ||
+                joined.contains("交易成功") ||
+                joined.contains("Payment Successful", ignoreCase = true)
+            val nowMs = System.currentTimeMillis()
+            if (looksLikePayPage && nowMs - lastSkipLogMs >= SKIP_LOG_COOLDOWN_MS) {
+                lastSkipLogMs = nowMs
+                NotificationDebugStore.record(
+                    packageName = "$actualPkg [无障碍读屏]",
+                    title = "疑似支付页未入账（诊断）",
+                    content = texts.take(12).joinToString(" | "),
+                    outcome = "跳过：${result.skipReason ?: "未满足入账条件"}",
+                    matched = false
+                )
+            }
+            return
+        }
 
         // 服务层短时间窗口防重（防止同一个支付成功页内容微变反复触发）
         val cooldownKey = "${parsed.source.name}|${parsed.amountCents}|${parsed.counterparty.trim()}"
@@ -160,7 +193,7 @@ class PaymentAccessibilityService : AccessibilityService() {
             IngestStatus.INSERTED -> "已入账（无障碍读屏）：${parsed.counterparty} ¥${parsed.amountCents / 100.0}"
             IngestStatus.INSERTED_EXCLUDED -> "已入账（无障碍读屏·规则排除）：${parsed.counterparty}"
             IngestStatus.PENDING_DUPLICATE -> "疑似重复待确认（无障碍读屏）：${parsed.counterparty}"
-            IngestStatus.SKIPPED_DUPLICATE -> "重复跳过（无障碍读屏）"
+            IngestStatus.SKIPPED_DUPLICATE -> "已与同渠道通知自动合并去重（无障碍读屏）：${parsed.counterparty}"
             IngestStatus.DROPPED_BY_RULE -> "规则直接忽略（无障碍读屏）"
         }
         NotificationDebugStore.record(
@@ -250,7 +283,9 @@ class PaymentAccessibilityService : AccessibilityService() {
     }
 
     companion object {
-        private const val DEBOUNCE_MS = 320L
+        private const val LEADING_SCAN_INTERVAL_MS = 180L
+        private const val DEBOUNCE_MS = 220L
+        private const val SKIP_LOG_COOLDOWN_MS = 5_000L
         private const val MAX_TREE_DEPTH = 18
         private const val MAX_TEXT_NODES = 90
         private const val COOLDOWN_MS = 90_000L

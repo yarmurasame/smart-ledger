@@ -8,6 +8,8 @@ import com.smartledger.app.data.model.ExpenseCategory
 import com.smartledger.app.data.model.TransactionEntity
 import com.smartledger.app.data.model.TransactionSource
 import com.smartledger.app.data.model.TransactionType
+import com.smartledger.app.data.repository.LedgerRepository
+import com.smartledger.app.domain.parser.ParsedTransaction
 import com.smartledger.app.ui.FilterState
 import com.smartledger.app.ui.SourceFilter
 import com.smartledger.app.ui.buildCounterpartySuggestions
@@ -795,5 +797,75 @@ class ParserAndExclusionTest {
         val matched = buildCounterpartySuggestions(txs, rules, query = "瑞幸")
         assertEquals(1, matched.size)
         assertEquals("瑞幸咖啡", matched[0].name)
+    }
+
+    @Test
+    fun dualCaptureAutoMergeAndWeChatResultPageWithRateAndDetailBtn() {
+        // 1. 真实支付宝港币汇率支付成功页（截图 19:58:12）
+        val alipayHkd = PaymentAccessibilityParser.parseWithReason(
+            packageName = NotificationParser.ALIPAY_PACKAGE,
+            screenTexts = listOf(
+                "支付成功 ¥ 139.54",
+                "BILIBILI GAME",
+                "¥ 139.54",
+                "付款方式",
+                "中国银行储蓄卡(0038)",
+                "汇率",
+                "1 港币 = 0.85722 人民币",
+                "去看看",
+                "完成",
+                "回首页"
+            )
+        )
+        assertNotNull(alipayHkd.transaction)
+        assertEquals(13954L, alipayHkd.transaction!!.amountCents)
+        assertEquals("BILIBILI GAME", alipayHkd.transaction!!.counterparty)
+
+        // 2. 微信支付成功页即使带「账单详情」按钮与「标价/汇率」行，只要有「完成/返回商家」也应正常采集
+        val wechatGamePay = PaymentAccessibilityParser.parseWithReason(
+            packageName = NotificationParser.WECHAT_PACKAGE,
+            screenTexts = listOf(
+                "支付成功",
+                "BILIBILI GAME",
+                "使用零钱通支付",
+                "¥ 6.91",
+                "账单详情",
+                "标价 8.07港币",
+                "汇率 1港币=0.856480人民币",
+                "返回商家"
+            )
+        )
+        assertNotNull(wechatGamePay.transaction)
+        assertEquals(691L, wechatGamePay.transaction!!.amountCents)
+        assertEquals("BILIBILI GAME", wechatGamePay.transaction!!.counterparty)
+
+        // 3. 同渠道 1 秒内「通知监听 + 无障碍屏幕采集」应自动合并，不进待确认弹窗
+        val existingNotify = TransactionEntity(
+            id = 10,
+            amountCents = 13954L,
+            type = TransactionType.EXPENSE,
+            source = TransactionSource.ALIPAY_NOTIFICATION,
+            counterparty = "支付宝商户",
+            note = "交易提醒",
+            rawText = "交易提醒 你有一笔139.54元的支出",
+            timestamp = 1_796_817_491_000L,
+            dedupKey = "notify1"
+        )
+        val incomingScreen = ParsedTransaction(
+            amountCents = 13954L,
+            type = TransactionType.EXPENSE,
+            source = TransactionSource.ALIPAY_NOTIFICATION,
+            counterparty = "BILIBILI GAME",
+            note = "屏幕自动采集",
+            rawText = "[屏幕采集] 支付成功 ¥ 139.54 | BILIBILI GAME",
+            timestamp = 1_796_817_492_000L
+        )
+        assertTrue(LedgerRepository.shouldAutoMergeDualCapture(existingNotify, incomingScreen))
+        assertTrue(LedgerRepository.isGenericCounterparty(existingNotify.counterparty))
+        assertFalse(LedgerRepository.isGenericCounterparty(incomingScreen.counterparty))
+
+        // 跨渠道（例如支付宝 vs 中国银行）则不应静默合并，保留给用户确认
+        val incomingBoc = incomingScreen.copy(source = TransactionSource.BOC_NOTIFICATION)
+        assertFalse(LedgerRepository.shouldAutoMergeDualCapture(existingNotify, incomingBoc))
     }
 }

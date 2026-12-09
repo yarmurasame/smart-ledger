@@ -1,6 +1,6 @@
 {
-  "versionCode": 11,
-  "versionName": "1.4.2",
-  "apkUrl": "https://github.com/yarmurasame/smart-ledger/releases/download/v1.4.2/smart-ledger-v1.4.2-debug.apk",
-  "releaseNotes": "1. 彻底修复 Android 手机上 NotificationParser 报 NoClassDefFoundError 的致命正则兼容问题（修复马币正则 \\b? 导致支付宝/微信/中行通知与无障碍读屏全部失效的根因）\n2. 升级跨渠道防重：支付宝/微信使用中国银行或农行卡扣款时，5 分钟内同金额同类型自动进入「疑似重复待确认」队列，避免双记且不误删\n3. 手动记账新增「收款对象」历史商户自动联想匹配，点击或输入完整商户名自动带出该商户的历史常用/固定分类\n4. 第一阶段基础安全加固：禁用系统明文备份导库（allowBackup=false）、禁用明文 HTTP 流量、强制 HTTPS 更新与下载 APK 包名一致性校验"
+  "versionCode": 12,
+  "versionName": "1.4.3",
+  "apkUrl": "https://github.com/yarmurasame/smart-ledger/releases/download/v1.4.3/smart-ledger-v1.4.3-debug.apk",
+  "releaseNotes": "1. 智能合并同渠道「通知监听 + 无障碍读屏」双通道采集：25 秒内同金额自动静默去重，不再弹疑似重复确认，并自动用读屏抓到的真实商户名（如 BILIBILI GAME）覆盖泛化名「支付宝商户/微信商户」\n2. 大幅提速无障碍读屏抓拍（窗口切换立即首帧抓拍 + 220ms 尾随复查，通知节流降至 100ms），解决游戏/小程序拉起微信支付成功页一闪而过漏抓的问题\n3. 优化微信/支付宝支付成功页解析：避免「账单详情」按钮误杀支付成功页、过滤港币/汇率/标价噪声行，并为被跳过的疑似支付页记录诊断日志方便真机排查"
 }

@@ -5,5 +5,5 @@
     android:accessibilityFlags="flagDefault|flagReportViewIds"
     android:canRetrieveWindowContent="true"
     android:description="@string/accessibility_service_description"
-    android:notificationTimeout="400"
+    android:notificationTimeout="100"
     android:packageNames="com.tencent.mm,com.eg.android.AlipayGphone,my.com.tngdigital.ewallet,com.chinamworld.bocmbci,com.boc.bocop.container,com.boc.creditcard,com.boc.mobilebanking.my,com.boc.mobilebanking" />

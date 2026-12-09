@@ -18,11 +18,15 @@ data class ScreenParseResult(
  */
 object PaymentAccessibilityParser {
 
-    /** 历史账单列表 / 详情页特征词：避免用户自己翻账单时误触发重复记账 */
+    /** 历史账单列表 / 历史账单详情页特征词：避免用户自己翻账单时误触发重复记账 */
     private val historyListPageMarkers = listOf(
-        "全部账单", "月账单", "收支统计", "零钱明细", "账单详情",
-        "查看全部账单", "交易记录", "消费明细", "历史账单", "Transaction History"
+        "全部账单", "月账单", "收支统计", "零钱明细", "账单明细",
+        "查看全部账单", "交易记录", "消费明细", "历史账单", "Transaction History",
+        "交易单号", "商户单号", "支付时间", "当前状态", "收单机构", "订单号"
     )
+
+    /** 支付成功页底部确认按钮特征（用于区分真正刚付款的页面与仅显示「账单详情」的历史详情页） */
+    private val resultActionButtons = listOf("完成", "返回商家", "回首页", "继续逛逛", "Done")
 
     /** 退还 / 退款 / 充值 / 提现 / 还款成功页：不计入消费支出 */
     private val rejectPageMarkers = listOf(
@@ -44,10 +48,10 @@ object PaymentAccessibilityParser {
     )
 
     private val noiseTokens = setOf(
-        "支付成功", "付款成功", "已支付", "交易成功", "消费成功", "完成", "返回商家",
-        "返回", "关闭", "微信支付", "支付宝", "支付宝支付", "零钱", "零钱通",
-        "付款方式", "支付方式", "银行卡", "信用卡", "储蓄卡", "支付优惠", "优惠",
-        "满减", "立减", "随机立减", "订单详情", "查看账单", "查看详情", "电子凭证",
+        "支付成功", "付款成功", "已支付", "交易成功", "消费成功", "完成", "返回商家", "回首页", "去看看",
+        "返回", "关闭", "微信支付", "支付宝", "支付宝支付", "零钱", "零钱通", "使用零钱支付", "使用零钱通支付",
+        "付款方式", "支付方式", "银行卡", "信用卡", "储蓄卡", "支付优惠", "优惠", "汇率", "标价",
+        "满减", "立减", "随机立减", "订单详情", "查看账单", "查看详情", "账单详情", "电子凭证",
         "微信支付安全保障", "摇优惠", "支付有优惠", "领取优惠", "更多服务", "客服",
         "done", "close", "share", "receipt", "payment successful", "successful",
         "amount", "total", "payment method", "ewallet balance", "touch 'n go ewallet"
@@ -64,7 +68,7 @@ object PaymentAccessibilityParser {
         RegexOption.IGNORE_CASE
     )
     private val discountOrBalanceContextRegex = Regex(
-        """(优惠|立减|折扣|省|减|余额|可用|额度|原价|满\d+|积分|手续费|返现|\bcashback\b|\bbalance\b|\bdiscount\b|\bsaved\b|\bfee\b)""",
+        """(优惠|立减|折扣|省|减|余额|可用|额度|原价|满\d+|积分|手续费|返现|汇率|标价|港币|HKD|\bcashback\b|\bbalance\b|\bdiscount\b|\bsaved\b|\bfee\b|\brate\b)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -98,6 +102,13 @@ object PaymentAccessibilityParser {
 
         if (historyListPageMarkers.any { joinedLower.contains(it.lowercase()) }) {
             return ScreenParseResult(null, "账单历史/详情浏览页，跳过防误采")
+        }
+        // 仅当页面出现「账单详情」且没有「完成/返回商家/回首页」等刚付款结果页按钮时，才判定为历史账单详情页
+        val hasResultActionBtn = cleanedLines.any { line ->
+            resultActionButtons.any { btn -> line.equals(btn, ignoreCase = true) }
+        }
+        if (joinedLower.contains("账单详情") && !hasResultActionBtn) {
+            return ScreenParseResult(null, "账单详情浏览页（无支付完成按钮），跳过防误采")
         }
 
         if (rejectPageMarkers.any { joinedLower.contains(it.lowercase()) }) {
