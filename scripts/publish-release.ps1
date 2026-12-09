@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)][string]$Version,
     [Parameter(Mandatory = $true)][string]$CommitMessage,
     [string]$Repo = "yarmurasame/smart-ledger"
@@ -27,9 +27,12 @@ if (-not (Test-Path $apkPath)) {
 }
 
 & $git add app/src app/build.gradle.kts release/version.json scripts
-& $git commit -m $CommitMessage
+& $git diff --cached --quiet
 if ($LASTEXITCODE -ne 0) {
-    exit $LASTEXITCODE
+    & $git commit -m $CommitMessage
+    if ($LASTEXITCODE -ne 0) {
+        exit $LASTEXITCODE
+    }
 }
 
 & $git push origin main
