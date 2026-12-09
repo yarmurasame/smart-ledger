@@ -1,6 +1,6 @@
 {
-  "versionCode": 7,
-  "versionName": "1.3.2",
-  "apkUrl": "https://github.com/yarmurasame/smart-ledger/releases/download/v1.3.2/smart-ledger-v1.3.2-debug.apk",
-  "releaseNotes": "1. 渠道筛选与分类筛选新增「包含模式 / 排除模式」一键切换，想排除单个分类只需勾选该项即可\n2. 手动记账新增「记账时间」选择，支持「精确到日」（日历选择与今天/昨天快捷）和「精确到月」（年月快速选择）\n3. 优化流水列表顶部工具栏排版，解决窄屏下「清空全部」文字被挤压问题"
+  "versionCode": 8,
+  "versionName": "1.3.3",
+  "apkUrl": "https://github.com/yarmurasame/smart-ledger/releases/download/v1.3.3/smart-ledger-v1.3.3-debug.apk",
+  "releaseNotes": "1. 增强微信支付通知监听：支持折叠多条通知拆行解析、去除[n条]前缀与宽口径支付凭证提取\n2. 新增 Touch 'n Go eWallet (TNG) 通知自动记账，自动按马币(MYR)汇率折算人民币并忽略充值防重复\n3. 新增中国银行 / 缤纷生活 / 中行海外 App 应用通知监听，自动剥离余额尾部并支持多币种折算\n4. 新增「通知监听实时诊断日志」与「查包名模式」，实测随时查看真实推送原文与拦截原因"
 }

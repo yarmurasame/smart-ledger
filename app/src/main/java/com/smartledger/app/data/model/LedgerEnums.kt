@@ -3,6 +3,8 @@ package com.smartledger.app.data.model
 enum class TransactionSource(val displayName: String) {
     WECHAT_NOTIFICATION("微信通知"),
     ALIPAY_NOTIFICATION("支付宝通知"),
+    TNG_NOTIFICATION("TNG eWallet通知"),
+    BOC_NOTIFICATION("中国银行通知"),
     CREDIT_CARD_SMS("信用卡短信"),
     WECHAT_BILL_IMPORT("微信账单导入"),
     ALIPAY_BILL_IMPORT("支付宝账单导入"),

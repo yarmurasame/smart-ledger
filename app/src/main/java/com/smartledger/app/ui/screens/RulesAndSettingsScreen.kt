@@ -1,5 +1,9 @@
 package com.smartledger.app.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,12 +36,14 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.smartledger.app.BuildConfig
@@ -47,12 +53,15 @@ import com.smartledger.app.data.model.ExclusionRuleEntity
 import com.smartledger.app.domain.currency.CurrencyCode
 import com.smartledger.app.domain.currency.ExchangeRateManager
 import com.smartledger.app.domain.parser.AmountParser
+import com.smartledger.app.service.NotificationDebugStore
 import com.smartledger.app.ui.ExchangeRateUiState
 import com.smartledger.app.ui.LedgerUiState
 import com.smartledger.app.ui.UpdateUiState
 import com.smartledger.app.ui.components.LedgerSingleDatePickerDialog
 import com.smartledger.app.ui.currentDateString
 import com.smartledger.app.ui.dateDaysAgoString
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 private enum class SmsScanPreset(val label: String, val days: Int?) {
@@ -93,6 +102,12 @@ fun RulesAndSettingsScreen(
     var updateSourceInput by remember(updateState.updateSource) { mutableStateOf(updateState.updateSource) }
     var autoCheckInput by remember(updateState.autoCheckEnabled) { mutableStateOf(updateState.autoCheckEnabled) }
     var showClearAllDialog by remember { mutableStateOf(false) }
+    var showDebugLogPanel by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val listenerConnected by NotificationDebugStore.serviceConnected.collectAsState()
+    val captureAllApps by NotificationDebugStore.captureAllApps.collectAsState()
+    val debugEntries by NotificationDebugStore.entries.collectAsState()
+    val debugTimeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
     // 短信扫描历史范围状态
     var smsPreset by remember { mutableStateOf(SmsScanPreset.DAYS_90) }
@@ -277,15 +292,153 @@ fun RulesAndSettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("微信 / 支付宝通知监听", fontWeight = FontWeight.SemiBold)
+                            Text("微信 / 支付宝 / TNG / 中国银行通知监听", fontWeight = FontWeight.SemiBold)
                             Text(
-                                text = if (notificationAccessEnabled) "已开启，支付通知将自动入账" else "未开启，需授予系统通知使用权",
+                                text = when {
+                                    notificationAccessEnabled && listenerConnected ->
+                                        "已开启且服务运行中 · 自动监听微信、支付宝、TNG(马币自动折算)、中国银行/缤纷生活通知"
+                                    notificationAccessEnabled ->
+                                        "已授权但系统未连接监听服务（可关闭再重开通知权限，并将星记账设为无后台限制）"
+                                    else ->
+                                        "未开启，需授予系统通知使用权"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (notificationAccessEnabled && !listenerConnected) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                             )
                         }
                         OutlinedButton(onClick = onOpenNotificationSettings) {
                             Text(if (notificationAccessEnabled) "去检查" else "去开启")
+                        }
+                    }
+
+                    // 通知监听诊断日志与微信防漏抓说明
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "通知监听实时诊断（已捕获 ${debugEntries.size} 条）",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                TextButton(onClick = { showDebugLogPanel = !showDebugLogPanel }) {
+                                    Text(if (showDebugLogPanel) "收起" else "展开排查")
+                                }
+                            }
+                            Text(
+                                text = "微信漏抓排查：请在微信「我→设置→消息通知」开启「通知显示消息详情」；若支付时微信在前台仅推送「微信支付凭证」(不含金额)，可随时展开下方日志核对真实文案。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (showDebugLogPanel) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "临时记录全部 App 通知（查包名模式）",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "若中行/TNG 使用了特殊版本包名，打开后触发一次通知即可看到真实包名与原文（仅存内存）",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = captureAllApps,
+                                        onCheckedChange = { NotificationDebugStore.setCaptureAllApps(it) }
+                                    )
+                                }
+
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val logText = NotificationDebugStore.exportAsText()
+                                            if (logText.isBlank()) {
+                                                Toast.makeText(context, "暂无捕获日志", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                cm.setPrimaryClip(ClipData.newPlainText("smart_ledger_notify_log", logText))
+                                                Toast.makeText(context, "已复制最近通知诊断日志", Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                        enabled = debugEntries.isNotEmpty()
+                                    ) {
+                                        Text("复制日志")
+                                    }
+                                    TextButton(
+                                        onClick = { NotificationDebugStore.clear() },
+                                        enabled = debugEntries.isNotEmpty()
+                                    ) {
+                                        Text("清空日志")
+                                    }
+                                }
+
+                                if (debugEntries.isEmpty()) {
+                                    Text(
+                                        text = "暂未收到微信/支付宝/TNG/中国银行的系统通知。触发一次支付通知后，这里会立即显示原文和解析结果。",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else {
+                                    debugEntries.take(12).forEach { entry ->
+                                        Surface(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.surface
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Text(
+                                                    text = "[${debugTimeFmt.format(Date(entry.timestampMs))}] ${entry.packageName}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                                if (entry.title.isNotBlank()) {
+                                                    Text(
+                                                        text = "标题：${entry.title}",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        fontWeight = FontWeight.Medium
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "正文：${entry.content}",
+                                                    style = MaterialTheme.typography.bodySmall
+                                                )
+                                                Text(
+                                                    text = entry.outcome,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (entry.matched) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.error
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -558,7 +711,7 @@ fun RulesAndSettingsScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "无需真实消费，点击即可模拟微信/支付宝通知或农行 95599 人民币/马币短信，快速验证汇率折算与自动分类。",
+                        text = "无需真实消费，点击即可模拟微信/支付宝/TNG/中国银行通知或农行 95599 人民币/马币短信，快速验证汇率折算与自动分类。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -571,6 +724,12 @@ fun RulesAndSettingsScreen(
                         }
                         OutlinedButton(onClick = { onSimulateCapture("alipay") }) {
                             Text("模拟支付宝")
+                        }
+                        OutlinedButton(onClick = { onSimulateCapture("tng") }) {
+                            Text("模拟 TNG 马币")
+                        }
+                        OutlinedButton(onClick = { onSimulateCapture("boc") }) {
+                            Text("模拟中国银行")
                         }
                         OutlinedButton(onClick = { onSimulateCapture("abc_cny") }) {
                             Text("模拟农行人民币")

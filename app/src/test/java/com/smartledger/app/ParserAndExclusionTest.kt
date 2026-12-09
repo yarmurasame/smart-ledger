@@ -12,6 +12,7 @@ import com.smartledger.app.ui.SourceFilter
 import com.smartledger.app.ui.manualDateToTimestampMs
 import com.smartledger.app.ui.manualYearMonthToTimestampMs
 import com.smartledger.app.ui.matchesLedgerFilter
+import com.smartledger.app.ui.matchesSourceFilter
 import com.smartledger.app.ui.timestampToDateString
 import com.smartledger.app.ui.timestampToYearMonth
 import com.smartledger.app.domain.currency.CurrencyCode
@@ -539,5 +540,93 @@ class ParserAndExclusionTest {
         val monthTs = manualYearMonthToTimestampMs("2026-08")
         assertEquals("2026-08", timestampToYearMonth(monthTs))
         assertEquals("2026-08-01", timestampToDateString(monthTs))
+    }
+
+    @Test
+    fun parseWeChatCollapsedTngAndBocNotifications() {
+        val rates = ExchangeRatesSnapshot(usdToCny = 7.20, jpyToCny = 0.048, myrToCny = 1.62)
+
+        // 1. 微信多条折叠前缀 & 扣费/无重复关键词格式 & 余额尾部剥离
+        val wcCollapsed = NotificationParser.parse(
+            packageName = NotificationParser.WECHAT_PACKAGE,
+            title = "微信支付",
+            content = "[2条]微信支付: 已扣费¥23.50，商户：蜜雪冰城，零钱余额520.00元",
+            ratesSnapshot = rates
+        )
+        assertNotNull(wcCollapsed)
+        assertEquals(TransactionSource.WECHAT_NOTIFICATION, wcCollapsed!!.source)
+        assertEquals(2350L, wcCollapsed.amountCents)
+        assertEquals("蜜雪冰城", wcCollapsed.counterparty)
+
+        // 标题已明确是“微信支付”，正文仅给金额也能识别
+        val wcCompact = NotificationParser.parse(
+            packageName = NotificationParser.WECHAT_PACKAGE,
+            title = "微信支付",
+            content = "微信支付: ¥16.80",
+            ratesSnapshot = rates
+        )
+        assertNotNull(wcCompact)
+        assertEquals(1680L, wcCompact!!.amountCents)
+
+        // 2. Touch 'n Go eWallet (TNG) 马币消费自动换算人民币
+        val tngPay = NotificationParser.parse(
+            packageName = NotificationParser.TNG_PACKAGE,
+            title = "Payment Successful",
+            content = "You have paid RM 12.50 to Zus Coffee via DuitNow QR. Remaining balance RM 200.00",
+            ratesSnapshot = rates
+        )
+        assertNotNull(tngPay)
+        assertEquals(TransactionSource.TNG_NOTIFICATION, tngPay!!.source)
+        assertEquals(TransactionType.EXPENSE, tngPay.type)
+        assertEquals(2025L, tngPay.amountCents) // 12.50 * 1.62 = 20.25 CNY
+        assertEquals("Zus Coffee", tngPay.counterparty)
+        assertTrue(tngPay.note.contains("MYR 12.50"))
+
+        // TNG 充值应忽略（防止与银行卡支出重复计算）
+        val tngReload = NotificationParser.parse(
+            packageName = NotificationParser.TNG_PACKAGE,
+            title = "Reload Successful",
+            content = "You have reloaded RM 100.00 to your Touch 'n Go eWallet.",
+            ratesSnapshot = rates
+        )
+        assertNull(tngReload)
+
+        // 3. 中国银行 App 人民币与外币通知（含余额剥离与缤纷生活包名）
+        val bocCny = NotificationParser.parse(
+            packageName = NotificationParser.BOC_PACKAGE,
+            title = "动账提醒",
+            content = "您尾号6688的借记卡消费人民币42.50元，商户：全家便利店，交易后余额3210.00元。",
+            ratesSnapshot = rates
+        )
+        assertNotNull(bocCny)
+        assertEquals(TransactionSource.BOC_NOTIFICATION, bocCny!!.source)
+        assertEquals(TransactionType.EXPENSE, bocCny.type)
+        assertEquals(4250L, bocCny.amountCents)
+        assertEquals("全家便利店", bocCny.counterparty)
+        assertEquals("中国银行(尾号6688)", bocCny.bankName)
+
+        val bocCreditUsd = NotificationParser.parse(
+            packageName = NotificationParser.BOC_CREDIT_PACKAGE,
+            title = "缤纷生活消费提醒",
+            content = "您尾号9012的信用卡消费USD 10.00，可用余额5000.00美元。",
+            ratesSnapshot = rates
+        )
+        assertNotNull(bocCreditUsd)
+        assertEquals(TransactionSource.BOC_NOTIFICATION, bocCreditUsd!!.source)
+        assertEquals(7200L, bocCreditUsd.amountCents)
+        assertTrue(bocCreditUsd.note.contains("USD 10.00"))
+
+        // 中国银行退款通知应忽略
+        val bocRefund = NotificationParser.parse(
+            packageName = NotificationParser.BOC_PACKAGE,
+            title = "动账提醒",
+            content = "您尾号6688的借记卡退款入账人民币42.50元，当前余额3252.50元。",
+            ratesSnapshot = rates
+        )
+        assertNull(bocRefund)
+
+        // 渠道筛选匹配验证
+        assertTrue(matchesSourceFilter(TransactionSource.TNG_NOTIFICATION, SourceFilter.TNG))
+        assertTrue(matchesSourceFilter(TransactionSource.BOC_NOTIFICATION, SourceFilter.BOC))
     }
 }

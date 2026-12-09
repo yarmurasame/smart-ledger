@@ -53,6 +53,8 @@ import java.util.TimeZone
 enum class SourceFilter(val label: String) {
     WECHAT("微信"),
     ALIPAY("支付宝"),
+    TNG("TNG"),
+    BOC("中国银行"),
     CREDIT_CARD("农行信用卡"),
     MANUAL("手动")
 }
@@ -923,6 +925,18 @@ class LedgerViewModel(
                     content = "你通过支付宝向美团外卖付款36.50元",
                     timestampMs = now
                 )
+                "tng" -> NotificationParser.parse(
+                    packageName = NotificationParser.TNG_PACKAGE,
+                    title = "Payment Successful",
+                    content = "You have paid RM 15.80 to Zus Coffee via DuitNow QR.",
+                    timestampMs = now
+                )
+                "boc" -> NotificationParser.parse(
+                    packageName = NotificationParser.BOC_PACKAGE,
+                    title = "中国银行动账提醒",
+                    content = "您尾号6688的借记卡于今日消费人民币42.50元，商户：全家便利店，当前余额3210.00元。",
+                    timestampMs = now
+                )
                 "abc_myr" -> CreditCardSmsParser.parse(
                     sender = "1069095599",
                     body = "【中国农业银行】您7898的信用卡(附属卡)12月9日9:59消费14.20马来西亚林吉特，可用余额5368.10美元，如有外币欠款以入账为准。",
@@ -965,6 +979,8 @@ class LedgerViewModel(
     private fun sourceGroupLabel(source: TransactionSource): String = when (source) {
         TransactionSource.WECHAT_NOTIFICATION, TransactionSource.WECHAT_BILL_IMPORT -> "微信"
         TransactionSource.ALIPAY_NOTIFICATION, TransactionSource.ALIPAY_BILL_IMPORT -> "支付宝"
+        TransactionSource.TNG_NOTIFICATION -> "TNG eWallet"
+        TransactionSource.BOC_NOTIFICATION -> "中国银行"
         TransactionSource.CREDIT_CARD_SMS -> "农行信用卡"
         TransactionSource.MANUAL -> "手动记账"
     }
@@ -1149,6 +1165,8 @@ fun matchesSourceFilter(source: TransactionSource, filter: SourceFilter): Boolea
     return when (filter) {
         SourceFilter.WECHAT -> source == TransactionSource.WECHAT_NOTIFICATION || source == TransactionSource.WECHAT_BILL_IMPORT
         SourceFilter.ALIPAY -> source == TransactionSource.ALIPAY_NOTIFICATION || source == TransactionSource.ALIPAY_BILL_IMPORT
+        SourceFilter.TNG -> source == TransactionSource.TNG_NOTIFICATION
+        SourceFilter.BOC -> source == TransactionSource.BOC_NOTIFICATION
         SourceFilter.CREDIT_CARD -> source == TransactionSource.CREDIT_CARD_SMS
         SourceFilter.MANUAL -> source == TransactionSource.MANUAL
     }
