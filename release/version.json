@@ -1,6 +1,7 @@
 {
-  "versionCode": 12,
-  "versionName": "1.4.3",
-  "apkUrl": "https://github.com/yarmurasame/smart-ledger/releases/download/v1.4.3/smart-ledger-v1.4.3-debug.apk",
-  "releaseNotes": "1. 智能合并同渠道「通知监听 + 无障碍读屏」双通道采集：25 秒内同金额自动静默去重，不再弹疑似重复确认，并自动用读屏抓到的真实商户名（如 BILIBILI GAME）覆盖泛化名「支付宝商户/微信商户」\n2. 大幅提速无障碍读屏抓拍（窗口切换立即首帧抓拍 + 220ms 尾随复查，通知节流降至 100ms），解决游戏/小程序拉起微信支付成功页一闪而过漏抓的问题\n3. 优化微信/支付宝支付成功页解析：避免「账单详情」按钮误杀支付成功页、过滤港币/汇率/标价噪声行，并为被跳过的疑似支付页记录诊断日志方便真机排查"
+    "versionCode":  13,
+    "versionName":  "1.4.4",
+    "apkUrl":  "https://github.com/yarmurasame/smart-ledger/releases/download/v1.4.4/smart-ledger-v1.4.4-debug.apk",
+    "releaseNotes":  "1. 新增「隐私与安全防护」中心：支持应用隐私锁（系统指纹/人脸/锁屏密码，退后台超 30 秒自动锁定、关闭前二次验证）、一键防截屏与多任务后台防偷窥（FLAG_SECURE）\n2. 诊断日志默认开启敏感信息自动脱敏（实时打码银行卡号、手机号、身份证、邮箱及余额数值），加密账单解压密码框升级为密文输入\n3. 强化本地数据与网络安全：新增 Android 12+ 云备份与设备迁移全量隔离规则、严格 HTTPS 且拒绝用户抓包根证书、拦截明文/局域网私网重定向（防 SSRF）\n4. 升级应用内自动更新安全链：逐跳校验 HTTPS 重定向、80MB 体积上限、APK SHA-256 哈希完整性校验、包名与防降级版本号检查、以及签名证书指纹一致性校验\n5. 账单导入与规则引擎加固：防御 XLSX XXE 外部实体注入、Zip 压缩炸弹、路径穿越与嵌套过深，排除规则正则增加 ReDoS 灾难性回溯防护，在线汇率增加域名白名单与合理区间校验",
+    "sha256":  "800e889271e5d86f2605d67f875aea198b4e4e356a85ea9ae2633cce15ed9180"
 }

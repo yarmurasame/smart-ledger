@@ -4,8 +4,10 @@ import com.smartledger.app.data.model.TransactionSource
 import com.smartledger.app.data.model.TransactionType
 import net.lingala.zip4j.exception.ZipException
 import net.lingala.zip4j.io.inputstream.ZipInputStream as Zip4jInputStream
+import org.w3c.dom.Document
 import org.w3c.dom.Element
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.charset.Charset
 import java.text.SimpleDateFormat
@@ -13,6 +15,7 @@ import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
 import java.util.zip.ZipInputStream
+import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.math.roundToLong
 
@@ -25,7 +28,19 @@ class UnsupportedLegacyXlsException(
     message: String = "检测到旧版 .xls 文件，请使用微信/支付宝直接导出的 .xlsx 或另存为 .xlsx/.csv 后导入"
 ) : Exception(message)
 
+class UnsafeBillFileException(
+    message: String
+) : Exception(message)
+
 object BillImportParser {
+    private const val MAX_INPUT_BYTES = 25 * 1024 * 1024 // 25 MB 原始文件上限
+    private const val MAX_ZIP_ENTRIES = 200
+    private const val MAX_SINGLE_ENTRY_BYTES = 20 * 1024 * 1024 // 单文件解压上限 20 MB
+    private const val MAX_TOTAL_UNCOMPRESSED_BYTES = 40 * 1024 * 1024 // 总解压上限 40 MB
+    private const val MAX_ZIP_RATIO = 100L // 超过 2MB 且膨胀率 >100x 视为压缩炸弹
+    private const val MAX_ZIP_NESTING_DEPTH = 2
+    private const val MAX_XML_ENTRY_BYTES = 16 * 1024 * 1024
+
     private val dateFormats = listOf(
         "yyyy-MM-dd HH:mm:ss",
         "yyyy/MM/dd HH:mm:ss",
@@ -44,7 +59,7 @@ object BillImportParser {
         inputStream: InputStream,
         password: String? = null
     ): List<ParsedTransaction> {
-        val bytes = inputStream.readBytes()
+        val bytes = readBoundedBytes(inputStream, MAX_INPUT_BYTES, "账单文件超过安全体积上限（25MB），已拦截导入")
         return parseBytes(fileName, bytes, password)
     }
 
@@ -52,8 +67,21 @@ object BillImportParser {
         fileName: String,
         bytes: ByteArray,
         password: String? = null
+    ): List<ParsedTransaction> = parseBytesInternal(fileName, bytes, password, depth = 0)
+
+    private fun parseBytesInternal(
+        fileName: String,
+        bytes: ByteArray,
+        password: String? = null,
+        depth: Int = 0
     ): List<ParsedTransaction> {
         if (bytes.isEmpty()) return emptyList()
+        if (bytes.size > MAX_INPUT_BYTES) {
+            throw UnsafeBillFileException("账单文件超过安全体积上限（25MB），已拦截导入")
+        }
+        if (depth > MAX_ZIP_NESTING_DEPTH) {
+            throw UnsafeBillFileException("安全拦截：账单压缩包嵌套层级过深，已停止解析")
+        }
 
         // 1. 检测旧版二进制 .xls (OLE2 Compound File: D0 CF 11 E0)
         if (isOle2Header(bytes)) {
@@ -78,7 +106,7 @@ object BillImportParser {
                 !lower.startsWith("__macosx/") && (lower.endsWith(".xlsx") || lower.endsWith(".csv"))
             }
             if (innerBill != null) {
-                return parseBytes(innerBill.key, innerBill.value, password = null)
+                return parseBytesInternal(innerBill.key, innerBill.value, password = null, depth = depth + 1)
             }
 
             // 若包内是旧版 .xls
@@ -114,23 +142,76 @@ object BillImportParser {
             bytes[3] == 0xE0.toByte()
     }
 
+    private fun readBoundedBytes(input: InputStream, maxBytes: Int, exceedMessage: String): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val read = input.read(buf)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) {
+                throw UnsafeBillFileException(exceedMessage)
+            }
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
+    }
+
+    private fun validateZipEntryName(rawName: String) {
+        val normalized = rawName.replace('\\', '/')
+        if (normalized.startsWith("/") || normalized.contains(':')) {
+            throw UnsafeBillFileException("安全拦截：压缩包包含非法绝对路径条目")
+        }
+        if (normalized.split('/').any { it == ".." }) {
+            throw UnsafeBillFileException("安全拦截：压缩包包含路径穿越（..）危险条目")
+        }
+    }
+
+    private fun checkCompressionBomb(compressedSize: Int, totalUncompressed: Long) {
+        if (totalUncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES) {
+            throw UnsafeBillFileException("安全拦截：压缩包解压后体积超过 40MB 上限")
+        }
+        if (totalUncompressed > 2L * 1024 * 1024 && compressedSize > 0 &&
+            totalUncompressed > compressedSize.toLong() * MAX_ZIP_RATIO
+        ) {
+            throw UnsafeBillFileException("安全拦截：检测到异常超高压缩比（疑似 Zip 炸弹），已停止解析")
+        }
+    }
+
     private fun inspectZipContainer(bytes: ByteArray, password: String?): Map<String, ByteArray> {
         val entries = linkedMapOf<String, ByteArray>()
         try {
+            var count = 0
+            var totalUncompressed = 0L
             Zip4jInputStream(ByteArrayInputStream(bytes), password?.toCharArray()).use { zis ->
                 var header = zis.nextEntry
                 while (header != null) {
+                    count++
+                    if (count > MAX_ZIP_ENTRIES) {
+                        throw UnsafeBillFileException("安全拦截：压缩包条目数量超过安全上限（$MAX_ZIP_ENTRIES）")
+                    }
+                    validateZipEntryName(header.fileName)
                     if (!header.isDirectory) {
                         if (header.isEncrypted && password.isNullOrEmpty()) {
                             throw BillPasswordRequiredException(wrongPassword = false)
                         }
-                        entries[header.fileName] = zis.readBytes()
+                        val data = readBoundedBytes(
+                            zis,
+                            MAX_SINGLE_ENTRY_BYTES,
+                            "安全拦截：压缩包内单个文件超过 20MB 解压上限"
+                        )
+                        totalUncompressed += data.size
+                        checkCompressionBomb(bytes.size, totalUncompressed)
+                        entries[header.fileName] = data
                     }
                     header = zis.nextEntry
                 }
             }
             return entries
         } catch (e: BillPasswordRequiredException) {
+            throw e
+        } catch (e: UnsafeBillFileException) {
             throw e
         } catch (e: ZipException) {
             val isPasswordIssue = e.type == ZipException.Type.WRONG_PASSWORD ||
@@ -148,11 +229,25 @@ object BillImportParser {
 
     private fun readStandardZip(bytes: ByteArray): Map<String, ByteArray> {
         val entries = linkedMapOf<String, ByteArray>()
+        var count = 0
+        var totalUncompressed = 0L
         ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
+                count++
+                if (count > MAX_ZIP_ENTRIES) {
+                    throw UnsafeBillFileException("安全拦截：压缩包条目数量超过安全上限（$MAX_ZIP_ENTRIES）")
+                }
+                validateZipEntryName(entry.name)
                 if (!entry.isDirectory) {
-                    entries[entry.name] = zis.readBytes()
+                    val data = readBoundedBytes(
+                        zis,
+                        MAX_SINGLE_ENTRY_BYTES,
+                        "安全拦截：压缩包内单个文件超过 20MB 解压上限"
+                    )
+                    totalUncompressed += data.size
+                    checkCompressionBomb(bytes.size, totalUncompressed)
+                    entries[entry.name] = data
                 }
                 zis.closeEntry()
                 entry = zis.nextEntry
@@ -353,9 +448,33 @@ object BillImportParser {
         }
     }
 
+    /**
+     * 安全解析 XLSX 内嵌 XML：彻底禁止 DOCTYPE / 外部实体（XXE）与实体膨胀（Billion Laughs）。
+     */
+    internal fun parseSecureXml(xmlBytes: ByteArray): Document {
+        if (xmlBytes.size > MAX_XML_ENTRY_BYTES) {
+            throw UnsafeBillFileException("安全拦截：表格 XML 体积异常过大")
+        }
+        val probeHead = String(xmlBytes, 0, minOf(xmlBytes.size, 4096), Charsets.UTF_8)
+        if (probeHead.contains("<!DOCTYPE", ignoreCase = true) ||
+            probeHead.contains("<!ENTITY", ignoreCase = true)
+        ) {
+            throw UnsafeBillFileException("安全拦截：检测到危险 XML 外部实体/DTD 声明，已拒绝解析")
+        }
+        val factory = DocumentBuilderFactory.newInstance().apply {
+            runCatching { setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true) }
+            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+            runCatching { setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false) }
+            runCatching { isXIncludeAware = false }
+            runCatching { isExpandEntityReferences = false }
+        }
+        return factory.newDocumentBuilder().parse(ByteArrayInputStream(xmlBytes))
+    }
+
     private fun parseSharedStrings(xmlBytes: ByteArray): List<String> {
-        val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder()
-            .parse(ByteArrayInputStream(xmlBytes))
+        val doc = parseSecureXml(xmlBytes)
         val siNodes = doc.getElementsByTagName("si")
         val list = ArrayList<String>(siNodes.length)
         for (i in 0 until siNodes.length) {
@@ -371,8 +490,7 @@ object BillImportParser {
     }
 
     private fun parseSheetXml(xmlBytes: ByteArray, sharedStrings: List<String>): List<List<String>> {
-        val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder()
-            .parse(ByteArrayInputStream(xmlBytes))
+        val doc = parseSecureXml(xmlBytes)
         val rowNodes = doc.getElementsByTagName("row")
         val rows = ArrayList<List<String>>(rowNodes.length)
 

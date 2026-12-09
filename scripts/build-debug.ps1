@@ -28,5 +28,20 @@ if (-not [string]::IsNullOrWhiteSpace($Version)) {
     $dstApk = Join-Path $projectRoot ("release\smart-ledger-v{0}-debug.apk" -f $Version)
     Copy-Item -Force $srcApk $dstApk
     $info = Get-Item $dstApk
+    $sha256 = (Get-FileHash -Algorithm SHA256 -Path $dstApk).Hash.ToLowerInvariant()
+    $versionJsonPath = Join-Path $projectRoot "release\version.json"
+    if (Test-Path $versionJsonPath) {
+        $meta = Get-Content $versionJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ([string]$meta.versionName -eq $Version) {
+            if ($null -eq $meta.PSObject.Properties["sha256"]) {
+                $meta | Add-Member -NotePropertyName "sha256" -NotePropertyValue $sha256
+            } else {
+                $meta.sha256 = $sha256
+            }
+            $jsonOut = $meta | ConvertTo-Json -Depth 5
+            [System.IO.File]::WriteAllText($versionJsonPath, $jsonOut + "`n", (New-Object System.Text.UTF8Encoding($false)))
+        }
+    }
     Write-Output ("APK_READY={0} ({1} bytes)" -f $info.FullName, $info.Length)
+    Write-Output ("APK_SHA256={0}" -f $sha256)
 }

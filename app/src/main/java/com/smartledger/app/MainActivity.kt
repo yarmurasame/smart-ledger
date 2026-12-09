@@ -1,6 +1,7 @@
 package com.smartledger.app
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.Cursor
@@ -8,27 +9,41 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -40,24 +55,33 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.smartledger.app.security.AppLockAuthenticator
+import com.smartledger.app.security.SecurityPreferences
+import com.smartledger.app.service.NotificationDebugStore
 import com.smartledger.app.service.PaymentAccessibilityService
 import com.smartledger.app.ui.LedgerViewModel
 import com.smartledger.app.ui.screens.RulesAndSettingsScreen
@@ -72,23 +96,42 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyScreenPrivacyFlag(SecurityPreferences.isScreenPrivacyEnabled(this))
         setContent {
             SmartLedgerTheme {
-                SmartLedgerRoot(viewModel = viewModel)
+                SmartLedgerRoot(
+                    viewModel = viewModel,
+                    onScreenPrivacyChanged = { enabled -> applyScreenPrivacyFlag(enabled) }
+                )
             }
+        }
+    }
+
+    private fun applyScreenPrivacyFlag(enabled: Boolean) {
+        if (enabled) {
+            window.setFlags(
+                WindowManager.LayoutParams.FLAG_SECURE,
+                WindowManager.LayoutParams.FLAG_SECURE
+            )
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SmartLedgerRoot(viewModel: LedgerViewModel) {
+private fun SmartLedgerRoot(
+    viewModel: LedgerViewModel,
+    onScreenPrivacyChanged: (Boolean) -> Unit
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val pendingPasswordRequest by viewModel.pendingPasswordRequest.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val exchangeRateState by viewModel.exchangeRateState.collectAsStateWithLifecycle()
+    val securityState by SecurityPreferences.state.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var currentTab by rememberSaveable { mutableIntStateOf(0) }
 
@@ -97,13 +140,90 @@ private fun SmartLedgerRoot(viewModel: LedgerViewModel) {
     var ignoringBatteryOpt by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
     var smsGranted by remember { mutableStateOf(hasSmsPermissions(context)) }
 
-    DisposableEffect(lifecycleOwner) {
+    // 应用隐私锁状态（冷启动锁定 + 后台超时 30s 自动锁定）
+    var isAppLocked by rememberSaveable { mutableStateOf(SecurityPreferences.isAppLockEnabled(context)) }
+    var backgroundedAtMs by remember { mutableLongStateOf(0L) }
+    var lockErrorText by remember { mutableStateOf("") }
+    var pendingAuthAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val deviceCredentialLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val action = pendingAuthAction
+        pendingAuthAction = null
+        if (result.resultCode == Activity.RESULT_OK) {
+            lockErrorText = ""
+            action?.invoke()
+        } else {
+            lockErrorText = "身份验证未通过或已取消"
+        }
+    }
+
+    fun triggerAuth(
+        title: String,
+        subtitle: String,
+        onVerified: () -> Unit
+    ) {
+        lockErrorText = ""
+        AppLockAuthenticator.authenticate(
+            context = context,
+            title = title,
+            subtitle = subtitle,
+            launchFallbackIntent = { intent ->
+                pendingAuthAction = onVerified
+                deviceCredentialLauncher.launch(intent)
+            },
+            onSuccess = {
+                lockErrorText = ""
+                onVerified()
+            },
+            onError = { msg ->
+                lockErrorText = msg
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+
+    LaunchedEffect(securityState.screenPrivacyEnabled) {
+        onScreenPrivacyChanged(securityState.screenPrivacyEnabled)
+    }
+
+    // 锁定页面出现时自动弹出一次系统指纹/锁屏认证
+    LaunchedEffect(isAppLocked) {
+        if (isAppLocked) {
+            triggerAuth(
+                title = "解锁星记账",
+                subtitle = "请验证指纹、人脸或设备锁屏密码查看账单"
+            ) {
+                isAppLocked = false
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, securityState.appLockEnabled) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                notificationAccessEnabled = isNotificationListenerEnabled(context)
-                accessibilityEnabled = PaymentAccessibilityService.isEnabledInSettings(context)
-                ignoringBatteryOpt = isIgnoringBatteryOptimizations(context)
-                smsGranted = hasSmsPermissions(context)
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    if (securityState.appLockEnabled) {
+                        backgroundedAtMs = SystemClock.elapsedRealtime()
+                    }
+                }
+                Lifecycle.Event.ON_START -> {
+                    if (securityState.appLockEnabled && backgroundedAtMs > 0L) {
+                        val elapsed = SystemClock.elapsedRealtime() - backgroundedAtMs
+                        if (elapsed >= SecurityPreferences.BACKGROUND_LOCK_GRACE_MS) {
+                            isAppLocked = true
+                        }
+                        backgroundedAtMs = 0L
+                    }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    notificationAccessEnabled = isNotificationListenerEnabled(context)
+                    accessibilityEnabled = PaymentAccessibilityService.isEnabledInSettings(context)
+                    ignoringBatteryOpt = isIgnoringBatteryOptimizations(context)
+                    smsGranted = hasSmsPermissions(context)
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -224,10 +344,63 @@ private fun SmartLedgerRoot(viewModel: LedgerViewModel) {
                     state = uiState,
                     exchangeRateState = exchangeRateState,
                     updateState = updateState,
+                    securityState = securityState,
+                    deviceSecureAvailable = AppLockAuthenticator.isDeviceSecure(context),
                     notificationAccessEnabled = notificationAccessEnabled,
                     accessibilityServiceEnabled = accessibilityEnabled,
                     batteryOptimizationIgnored = ignoringBatteryOpt,
                     smsPermissionGranted = smsGranted,
+                    onToggleAppLock = { wantEnable ->
+                        if (wantEnable) {
+                            if (!AppLockAuthenticator.isDeviceSecure(context)) {
+                                Toast.makeText(
+                                    context,
+                                    "请先在手机系统设置中开启锁屏密码或指纹，再启用应用隐私锁",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            } else {
+                                triggerAuth(
+                                    title = "开启应用隐私锁",
+                                    subtitle = "验证身份后启用本地账单锁屏保护"
+                                ) {
+                                    SecurityPreferences.setAppLockEnabled(context, true)
+                                    Toast.makeText(context, "已开启应用隐私锁（退后台超 30 秒自动上锁）", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        } else {
+                            triggerAuth(
+                                title = "关闭应用隐私锁",
+                                subtitle = "请验证身份以确认关闭隐私保护"
+                            ) {
+                                SecurityPreferences.setAppLockEnabled(context, false)
+                                isAppLocked = false
+                                Toast.makeText(context, "已关闭应用隐私锁", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    onLockAppNow = {
+                        if (securityState.appLockEnabled) {
+                            isAppLocked = true
+                        }
+                    },
+                    onToggleScreenPrivacy = { enabled ->
+                        SecurityPreferences.setScreenPrivacyEnabled(context, enabled)
+                        onScreenPrivacyChanged(enabled)
+                        Toast.makeText(
+                            context,
+                            if (enabled) "已开启防截屏与后台防偷窥保护" else "已关闭防截屏保护",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onToggleDebugSanitization = { enabled ->
+                        SecurityPreferences.setDebugSanitizationEnabled(context, enabled)
+                        NotificationDebugStore.setSanitizationEnabled(enabled)
+                        Toast.makeText(
+                            context,
+                            if (enabled) "已开启诊断日志敏感字段自动脱敏" else "已关闭脱敏（仅建议短时排障使用）",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
                     onOpenNotificationSettings = {
                         val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -295,10 +468,11 @@ private fun SmartLedgerRoot(viewModel: LedgerViewModel) {
         }
     }
 
-    // 微信 / 支付宝加密账单 ZIP 密码输入弹窗
+    // 微信 / 支付宝加密账单 ZIP 密码输入弹窗（默认密文掩码保护）
     val pwdReq = pendingPasswordRequest
     if (pwdReq != null) {
         var passwordInput by remember(pwdReq) { mutableStateOf("") }
+        var passwordVisible by remember(pwdReq) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = viewModel::dismissPasswordRequest,
             title = { Text("输入账单解压密码") },
@@ -320,6 +494,16 @@ private fun SmartLedgerRoot(viewModel: LedgerViewModel) {
                         onValueChange = { passwordInput = it },
                         label = { Text("解压密码") },
                         singleLine = true,
+                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailingIcon = {
+                            IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                Icon(
+                                    imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (passwordVisible) "隐藏密码" else "显示密码"
+                                )
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -400,6 +584,60 @@ private fun SmartLedgerRoot(viewModel: LedgerViewModel) {
                 }
             }
         )
+    }
+
+    // 应用隐私锁全屏遮罩（完全遮挡敏感流水与统计金额）
+    if (isAppLocked) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier.padding(32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Lock,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(56.dp)
+                )
+                Text(
+                    text = "星记账已锁定",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Text(
+                    text = "你的本地账单与财务统计已受系统安全锁保护",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (lockErrorText.isNotBlank()) {
+                    Text(
+                        text = lockErrorText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(
+                    onClick = {
+                        triggerAuth(
+                            title = "解锁星记账",
+                            subtitle = "请验证指纹、人脸或设备锁屏密码查看账单"
+                        ) {
+                            isAppLocked = false
+                        }
+                    }
+                ) {
+                    Text("指纹 / 锁屏密码解锁")
+                }
+            }
+        }
     }
 }
 

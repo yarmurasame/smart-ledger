@@ -34,6 +34,10 @@ $apkPath = Join-Path $projectRoot ("release\smart-ledger-v{0}-debug.apk" -f $Ver
 if (-not (Test-Path $apkPath)) {
     throw "APK not found: $apkPath"
 }
+$apkSha256 = (Get-FileHash -Algorithm SHA256 -Path $apkPath).Hash.ToLowerInvariant()
+if ($notes -notmatch '(?i)sha-?256') {
+    $notes = ($notes.TrimEnd() + "`n`nSHA256: " + $apkSha256)
+}
 
 & $git add app/src app/build.gradle.kts release/version.json scripts README.md
 & $git diff --cached --quiet

@@ -24,7 +24,9 @@ import com.smartledger.app.domain.currency.ExchangeRatesSnapshot
 import com.smartledger.app.domain.parser.BillPasswordRequiredException
 import com.smartledger.app.domain.parser.CreditCardSmsParser
 import com.smartledger.app.domain.parser.NotificationParser
+import com.smartledger.app.domain.parser.UnsafeBillFileException
 import com.smartledger.app.domain.parser.UnsupportedLegacyXlsException
+import com.smartledger.app.security.PrivacySanitizer
 import com.smartledger.app.service.SmsHistoryScanner
 import com.smartledger.app.update.AppUpdateManager
 import com.smartledger.app.update.RemoteUpdateInfo
@@ -642,9 +644,21 @@ class LedgerViewModel(
         action: ExclusionAction,
         note: String
     ) {
+        val cleaned = pattern.trim()
+        if (cleaned.isEmpty()) {
+            _toastMessages.tryEmit("请输入要屏蔽的关键词或表达式")
+            return
+        }
+        if (matchType == ExclusionMatchType.REGEX) {
+            val regexError = PrivacySanitizer.validateSafeRegex(cleaned)
+            if (regexError != null) {
+                _toastMessages.tryEmit("安全拦截：$regexError")
+                return
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
-            repository.addExclusionRule(pattern, matchType, action, note, applyToHistory = true)
-            _toastMessages.tryEmit("已添加忽略规则：$pattern")
+            repository.addExclusionRule(cleaned, matchType, action, note, applyToHistory = true)
+            _toastMessages.tryEmit("已添加忽略规则：$cleaned")
         }
     }
 
@@ -702,6 +716,10 @@ class LedgerViewModel(
                     is UnsupportedLegacyXlsException -> {
                         _pendingPasswordRequest.value = null
                         _toastMessages.tryEmit(err.message ?: "暂不支持旧版 .xls 文件，请另存为 .xlsx 后导入")
+                    }
+                    is UnsafeBillFileException -> {
+                        _pendingPasswordRequest.value = null
+                        _toastMessages.tryEmit(err.message ?: "安全拦截：该账单文件存在异常风险，已停止导入")
                     }
                     else -> {
                         _pendingPasswordRequest.value = null
@@ -839,7 +857,8 @@ class LedgerViewModel(
                     AppUpdateManager.downloadApk(
                         context = context,
                         apkUrl = update.apkUrl,
-                        versionName = update.versionName
+                        versionName = update.versionName,
+                        expectedSha256 = update.sha256
                     ) { downloaded, total ->
                         val progress = if (total > 0L) {
                             (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)

@@ -20,6 +20,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -54,6 +56,7 @@ import com.smartledger.app.data.model.ExclusionRuleEntity
 import com.smartledger.app.domain.currency.CurrencyCode
 import com.smartledger.app.domain.currency.ExchangeRateManager
 import com.smartledger.app.domain.parser.AmountParser
+import com.smartledger.app.security.SecuritySettingsSnapshot
 import com.smartledger.app.service.NotificationDebugStore
 import com.smartledger.app.ui.ExchangeRateUiState
 import com.smartledger.app.ui.LedgerUiState
@@ -79,10 +82,16 @@ fun RulesAndSettingsScreen(
     state: LedgerUiState,
     exchangeRateState: ExchangeRateUiState,
     updateState: UpdateUiState,
+    securityState: SecuritySettingsSnapshot,
+    deviceSecureAvailable: Boolean,
     notificationAccessEnabled: Boolean,
     accessibilityServiceEnabled: Boolean,
     batteryOptimizationIgnored: Boolean,
     smsPermissionGranted: Boolean,
+    onToggleAppLock: (Boolean) -> Unit,
+    onLockAppNow: () -> Unit,
+    onToggleScreenPrivacy: (Boolean) -> Unit,
+    onToggleDebugSanitization: (Boolean) -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onRequestIgnoreBatteryOptimization: () -> Unit,
@@ -907,6 +916,161 @@ fun RulesAndSettingsScreen(
             }
         }
 
+        // 4.5 隐私与安全防护中心
+        item {
+            Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Security,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "隐私与安全防护",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("应用隐私锁（指纹 / 人脸 / 锁屏密码）", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = when {
+                                    securityState.appLockEnabled ->
+                                        "已开启 · 启动及退到后台超 30 秒自动锁定账本，关闭前需二次验证"
+                                    deviceSecureAvailable ->
+                                        "未开启 · 开启后可防止他人翻看本地消费记录"
+                                    else ->
+                                        "当前手机未设置系统锁屏密码/指纹，请先在系统设置开启后再启用"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (securityState.appLockEnabled) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                        Switch(
+                            checked = securityState.appLockEnabled,
+                            onCheckedChange = { onToggleAppLock(it) }
+                        )
+                    }
+
+                    if (securityState.appLockEnabled) {
+                        OutlinedButton(
+                            onClick = onLockAppNow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Lock, contentDescription = null)
+                            Spacer(modifier = Modifier.height(0.dp))
+                            Text("  立即锁定星记账")
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("防截屏与多任务后台防偷窥", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (securityState.screenPrivacyEnabled) {
+                                    "已开启 · 已禁止截屏录屏，切换后台卡片时自动遮挡账单画面"
+                                } else {
+                                    "关闭状态 · 开启后可防止恶意软件录屏或切后台暴露金额"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (securityState.screenPrivacyEnabled) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                        Switch(
+                            checked = securityState.screenPrivacyEnabled,
+                            onCheckedChange = { onToggleScreenPrivacy(it) }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("诊断日志敏感信息自动脱敏", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (securityState.debugSanitizationEnabled) {
+                                    "已开启（推荐）· 实时打码余额、银行卡号、手机号与邮箱，不留明文隐私"
+                                } else {
+                                    "已关闭 · 诊断日志将显示通知原文，仅建议临时排障使用"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (securityState.debugSanitizationEnabled) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                }
+                            )
+                        }
+                        Switch(
+                            checked = securityState.debugSanitizationEnabled,
+                            onCheckedChange = { onToggleDebugSanitization(it) }
+                        )
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = "已默认生效的底层安全加固：",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "• 本地账本完全离线存储，禁止系统云备份与设备迁移带出数据",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "• 全链路强制公开 HTTPS + 拒绝用户抓包证书，拦截明文与内网重定向",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "• 自动更新三重校验：SHA-256 哈希 + 签名证书指纹一致 + 防旧版降级",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "• 账单导入防 XXE 外部实体注入 / Zip 压缩炸弹 / 路径穿越，正则防 ReDoS",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // 5. 应用版本与自动更新
         item {
             Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
@@ -947,8 +1111,8 @@ fun RulesAndSettingsScreen(
                     OutlinedTextField(
                         value = updateSourceInput,
                         onValueChange = { updateSourceInput = it },
-                        label = { Text("更新源（GitHub 仓库 owner/repo 或 version.json 地址）") },
-                        placeholder = { Text("例：yourname/smart-ledger 或 http://192.168.1.5:8080/version.json") },
+                        label = { Text("更新源（GitHub 仓库 owner/repo 或 HTTPS version.json 地址）") },
+                        placeholder = { Text("例：yarmurasame/smart-ledger 或 https://example.com/version.json") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )

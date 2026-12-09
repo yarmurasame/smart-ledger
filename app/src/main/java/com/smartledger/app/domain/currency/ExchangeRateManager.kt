@@ -1,7 +1,9 @@
 package com.smartledger.app.domain.currency
 
 import android.content.Context
+import com.smartledger.app.security.PrivacySanitizer
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
@@ -51,6 +53,8 @@ object ExchangeRateManager {
         "https://open.er-api.com/v6/latest/CNY",
         "https://api.exchangerate-api.com/v4/latest/CNY"
     )
+    private val allowedRateHosts = setOf("open.er-api.com", "api.exchangerate-api.com")
+    private const val MAX_RATE_RESPONSE_BYTES = 256 * 1024
 
     @Volatile
     private var cachedSnapshot: ExchangeRatesSnapshot = ExchangeRatesSnapshot()
@@ -130,26 +134,49 @@ object ExchangeRateManager {
 
     /**
      * 联网拉取最新 CNY 基准汇率（USD / JPY / MYR -> CNY）。
+     * 强制校验 HTTPS、域名白名单、响应体积上限与合理汇率区间，防止中间人或异常数据污染账本。
      */
     fun fetchLatestOnlineRates(context: Context): Result<ExchangeRatesSnapshot> {
         var lastError: Throwable? = null
         for (urlStr in apiEndpoints) {
+            var conn: HttpURLConnection? = null
             try {
-                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                if (!PrivacySanitizer.isSafePublicHttpsUrl(urlStr)) {
+                    lastError = SecurityException("汇率接口地址不安全")
+                    continue
+                }
+                conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 8_000
                     readTimeout = 10_000
-                    instanceFollowRedirects = true
+                    instanceFollowRedirects = false
                     setRequestProperty("Accept", "application/json")
                 }
                 val code = conn.responseCode
+                val finalHost = conn.url.host.lowercase(Locale.ROOT)
+                if (!conn.url.protocol.equals("https", ignoreCase = true) || finalHost !in allowedRateHosts) {
+                    lastError = SecurityException("安全拦截：汇率接口协议或域名异常")
+                    continue
+                }
                 if (code !in 200..299) {
-                    conn.disconnect()
                     lastError = IllegalStateException("HTTP $code")
                     continue
                 }
-                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                conn.disconnect()
+                val body = conn.inputStream.use { input ->
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(8 * 1024)
+                    var total = 0
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read == -1) break
+                        total += read
+                        if (total > MAX_RATE_RESPONSE_BYTES) {
+                            throw SecurityException("汇率响应体超过安全大小上限")
+                        }
+                        out.write(buf, 0, read)
+                    }
+                    out.toString(Charsets.UTF_8.name())
+                }
 
                 val parsed = parseRatesJson(body)
                 if (parsed != null) {
@@ -162,9 +189,13 @@ object ExchangeRateManager {
                         sourceLabel = "在线实时汇率"
                     )
                     return Result.success(snap)
+                } else {
+                    lastError = IllegalStateException("汇率数据校验未通过")
                 }
             } catch (e: Throwable) {
                 lastError = e
+            } finally {
+                conn?.disconnect()
             }
         }
         return Result.failure(lastError ?: IllegalStateException("获取汇率失败"))
@@ -172,7 +203,7 @@ object ExchangeRateManager {
 
     /**
      * 解析 `{"rates": {"USD": 0.138, "JPY": 20.8, "MYR": 0.613}}`（基准为 1 CNY）
-     * 返回 Triple(1 USD -> CNY, 1 JPY -> CNY, 1 MYR -> CNY)。
+     * 返回 Triple(1 USD -> CNY, 1 JPY -> CNY, 1 MYR -> CNY)，并对极端异常值做安全范围校验。
      */
     internal fun parseRatesJson(rawJson: String): Triple<Double, Double, Double>? {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
@@ -180,9 +211,15 @@ object ExchangeRateManager {
         val cnyToUsd = rates.optDouble("USD", Double.NaN)
         val cnyToJpy = rates.optDouble("JPY", Double.NaN)
         val cnyToMyr = rates.optDouble("MYR", Double.NaN)
-        if (cnyToUsd.isNaN() || cnyToJpy.isNaN() || cnyToMyr.isNaN()) return null
+        if (!cnyToUsd.isFinite() || !cnyToJpy.isFinite() || !cnyToMyr.isFinite()) return null
         if (cnyToUsd <= 0.0 || cnyToJpy <= 0.0 || cnyToMyr <= 0.0) return null
-        return Triple(1.0 / cnyToUsd, 1.0 / cnyToJpy, 1.0 / cnyToMyr)
+        val usdToCny = 1.0 / cnyToUsd
+        val jpyToCny = 1.0 / cnyToJpy
+        val myrToCny = 1.0 / cnyToMyr
+        if (usdToCny !in 1.0..30.0 || jpyToCny !in 0.005..0.5 || myrToCny !in 0.2..10.0) {
+            return null
+        }
+        return Triple(usdToCny, jpyToCny, myrToCny)
     }
 
     private fun round4(v: Double): Double = (v * 10_000.0).roundToLong() / 10_000.0

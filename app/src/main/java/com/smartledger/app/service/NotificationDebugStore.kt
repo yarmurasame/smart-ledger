@@ -1,5 +1,6 @@
 package com.smartledger.app.service
 
+import com.smartledger.app.security.PrivacySanitizer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.text.SimpleDateFormat
@@ -16,7 +17,7 @@ data class NotificationDebugEntry(
 )
 
 /**
- * 内存级通知监听诊断记录（仅保留最近 40 条，不落盘，便于用户实测排查微信 / TNG / 中行通知为何未触发）。
+ * 内存级通知监听诊断记录（仅保留最近 40 条，不落盘，默认开启敏感字段脱敏保护）。
  */
 object NotificationDebugStore {
     private const val MAX_ENTRIES = 40
@@ -31,6 +32,10 @@ object NotificationDebugStore {
     /** 开启后将临时记录手机上所有 App 弹出的通知（用于定位未知银行/电子钱包包名），默认关闭 */
     private val _captureAllApps = MutableStateFlow(false)
     val captureAllApps: StateFlow<Boolean> = _captureAllApps
+
+    /** 默认开启：对诊断日志中的银行卡号、手机号、余额、邮箱做自动掩码脱敏 */
+    private val _sanitizationEnabled = MutableStateFlow(true)
+    val sanitizationEnabled: StateFlow<Boolean> = _sanitizationEnabled
 
     private val _entries = MutableStateFlow<List<NotificationDebugEntry>>(emptyList())
     val entries: StateFlow<List<NotificationDebugEntry>> = _entries
@@ -47,6 +52,10 @@ object NotificationDebugStore {
         _captureAllApps.value = enabled
     }
 
+    fun setSanitizationEnabled(enabled: Boolean) {
+        _sanitizationEnabled.value = enabled
+    }
+
     fun record(
         packageName: String,
         title: String,
@@ -55,13 +64,17 @@ object NotificationDebugStore {
         matched: Boolean,
         timestampMs: Long = System.currentTimeMillis()
     ) {
+        val shouldMask = _sanitizationEnabled.value
+        val safeTitle = if (shouldMask) PrivacySanitizer.sanitizeLogText(title) else title
+        val safeContent = if (shouldMask) PrivacySanitizer.sanitizeLogText(content) else content
+        val safeOutcome = if (shouldMask) PrivacySanitizer.sanitizeLogText(outcome) else outcome
         synchronized(lock) {
             val entry = NotificationDebugEntry(
                 timestampMs = timestampMs,
                 packageName = packageName,
-                title = title.take(120),
-                content = content.take(300),
-                outcome = outcome,
+                title = safeTitle.take(120),
+                content = safeContent.take(300),
+                outcome = safeOutcome,
                 matched = matched
             )
             val updated = (listOf(entry) + _entries.value).take(MAX_ENTRIES)
@@ -77,8 +90,12 @@ object NotificationDebugStore {
 
     fun exportAsText(): String {
         val fmt = SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault())
+        val shouldMask = _sanitizationEnabled.value
         return _entries.value.joinToString("\n---\n") { e ->
-            "[${fmt.format(Date(e.timestampMs))}] ${e.packageName}\n标题: ${e.title}\n内容: ${e.content}\n结果: ${e.outcome}"
+            val t = if (shouldMask) PrivacySanitizer.sanitizeLogText(e.title) else e.title
+            val c = if (shouldMask) PrivacySanitizer.sanitizeLogText(e.content) else e.content
+            val o = if (shouldMask) PrivacySanitizer.sanitizeLogText(e.outcome) else e.outcome
+            "[${fmt.format(Date(e.timestampMs))}] ${e.packageName}\n标题: $t\n内容: $c\n结果: $o"
         }
     }
 }

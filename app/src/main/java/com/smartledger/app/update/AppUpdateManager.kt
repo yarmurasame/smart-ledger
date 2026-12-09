@@ -2,25 +2,31 @@ package com.smartledger.app.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.smartledger.app.BuildConfig
+import com.smartledger.app.security.PrivacySanitizer
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.security.MessageDigest
+import java.util.Locale
 
 data class RemoteUpdateInfo(
     val versionName: String,
     val versionCode: Int?,
     val apkUrl: String,
     val releaseNotes: String,
-    val publishedAt: String = ""
+    val publishedAt: String = "",
+    val sha256: String? = null
 )
 
 sealed interface UpdateCheckResult {
@@ -35,6 +41,25 @@ object AppUpdateManager {
     private const val KEY_AUTO_CHECK = "auto_check_enabled"
     private const val KEY_UPDATE_SOURCE = "update_source_url"
     const val DEFAULT_UPDATE_SOURCE = "yarmurasame/smart-ledger"
+
+    private const val MAX_REDIRECTS = 5
+    private const val MAX_METADATA_BYTES = 512 * 1024 // 512 KB 清单上限
+    private const val MAX_APK_BYTES = 80L * 1024L * 1024L // 80 MB 安装包体积上限
+    private val sha256ExactRegex = Regex("^[0-9a-fA-F]{64}$")
+    private val sha256InBodyRegex = Regex("(?i)sha-?256\\s*[:：=]\\s*`?([0-9a-f]{64})`?")
+
+    fun cleanupOldUpdateFiles(context: Context) {
+        runCatching {
+            val dir = File(context.cacheDir, "updates")
+            if (dir.exists()) {
+                dir.listFiles()?.forEach { file ->
+                    if (file.isFile && (file.extension == "apk" || file.extension == "part")) {
+                        file.delete()
+                    }
+                }
+            }
+        }
+    }
 
     fun isAutoCheckEnabled(context: Context): Boolean {
         return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -82,12 +107,60 @@ object AppUpdateManager {
     }
 
     internal fun isSafeHttpsUrl(rawUrl: String): Boolean {
-        val trimmed = rawUrl.trim()
-        if (!trimmed.startsWith("https://", ignoreCase = true)) return false
-        return runCatching {
-            val uri = URI(trimmed)
-            uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()
-        }.getOrDefault(false)
+        return PrivacySanitizer.isSafePublicHttpsUrl(rawUrl)
+    }
+
+    internal fun normalizeSha256(raw: String?): String? {
+        val cleaned = raw?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        return cleaned.takeIf { sha256ExactRegex.matches(it) }
+    }
+
+    internal fun extractSha256FromNotes(notes: String): String? {
+        val match = sha256InBodyRegex.find(notes) ?: return null
+        return normalizeSha256(match.groupValues[1])
+    }
+
+    /**
+     * 手动跟随 HTTPS 重定向（最多 5 跳），每一跳都强制校验公开 HTTPS 地址，
+     * 防止重定向降级到明文 HTTP 或跳转到局域网/本机私网（SSRF）。
+     */
+    private fun openValidatedHttpsConnection(
+        initialUrl: String,
+        headers: Map<String, String>,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int
+    ): Pair<HttpURLConnection, Int> {
+        var currentUrl = initialUrl
+        for (hop in 0..MAX_REDIRECTS) {
+            if (!isSafeHttpsUrl(currentUrl)) {
+                throw SecurityException("安全拦截：请求地址非安全公开 HTTPS（拒绝明文或内网地址）")
+            }
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
+                instanceFollowRedirects = false
+                headers.forEach { (k, v) -> setRequestProperty(k, v) }
+            }
+            val code = conn.responseCode
+            if (code in setOf(301, 302, 303, 307, 308)) {
+                val location = conn.getHeaderField("Location")?.trim().orEmpty()
+                conn.disconnect()
+                if (location.isBlank()) {
+                    throw SecurityException("安全拦截：服务端返回空重定向目标")
+                }
+                val resolved = runCatching { URI(currentUrl).resolve(location).toString() }.getOrNull()
+                    ?: throw SecurityException("安全拦截：非法重定向地址")
+                currentUrl = resolved
+                continue
+            }
+            if (!conn.url.protocol.equals("https", ignoreCase = true) || !isSafeHttpsUrl(conn.url.toString())) {
+                conn.disconnect()
+                throw SecurityException("安全拦截：连接被重定向到不安全地址")
+            }
+            return conn to code
+        }
+        throw SecurityException("安全拦截：重定向次数超过上限（$MAX_REDIRECTS 次）")
     }
 
     fun checkForUpdate(
@@ -100,34 +173,45 @@ object AppUpdateManager {
             return UpdateCheckResult.NotConfigured("尚未配置更新源，请在设置中填写 GitHub 仓库（如 owner/repo）或 version.json 地址")
         }
         if (!isSafeHttpsUrl(urlStr)) {
-            return UpdateCheckResult.Error("安全拦截：更新源仅支持 HTTPS 加密地址，已拒绝不安全的明文链接")
+            return UpdateCheckResult.Error("安全拦截：更新源仅支持公开 HTTPS 加密地址，已拒绝明文或局域网链接")
         }
 
+        var conn: HttpURLConnection? = null
         return try {
-            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 10_000
-                readTimeout = 12_000
-                instanceFollowRedirects = true
-                setRequestProperty("Accept", "application/vnd.github+json, application/json")
-                setRequestProperty("User-Agent", "SmartLedger-Android/${currentVersionName}")
-            }
-            val code = conn.responseCode
-            if (!conn.url.protocol.equals("https", ignoreCase = true)) {
-                conn.disconnect()
-                return UpdateCheckResult.Error("安全拦截：更新请求被重定向到非 HTTPS 地址")
-            }
+            val pair = openValidatedHttpsConnection(
+                initialUrl = urlStr,
+                headers = mapOf(
+                    "Accept" to "application/vnd.github+json, application/json",
+                    "User-Agent" to "SmartLedger-Android/${currentVersionName}"
+                ),
+                connectTimeoutMs = 10_000,
+                readTimeoutMs = 12_000
+            )
+            conn = pair.first
+            val code = pair.second
             if (code !in 200..299) {
-                conn.disconnect()
                 return UpdateCheckResult.Error("检测失败（HTTP $code），请检查更新源地址或网络连接")
             }
-            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            conn.disconnect()
+            val body = conn.inputStream.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8 * 1024)
+                var total = 0
+                while (true) {
+                    val read = input.read(buf)
+                    if (read == -1) break
+                    total += read
+                    if (total > MAX_METADATA_BYTES) {
+                        throw SecurityException("安全拦截：更新清单响应体过大")
+                    }
+                    out.write(buf, 0, read)
+                }
+                out.toString(Charsets.UTF_8.name())
+            }
 
             val info = parseUpdateInfo(body)
                 ?: return UpdateCheckResult.Error("更新清单格式无效或未找到可下载的 APK 链接")
             if (!isSafeHttpsUrl(info.apkUrl)) {
-                return UpdateCheckResult.Error("安全拦截：安装包下载地址不是 HTTPS 加密链接，已阻止下载")
+                return UpdateCheckResult.Error("安全拦截：安装包下载地址不是安全的公开 HTTPS 链接，已阻止下载")
             }
 
             if (isNewerVersion(info.versionName, info.versionCode, currentVersionName, currentVersionCode)) {
@@ -135,14 +219,18 @@ object AppUpdateManager {
             } else {
                 UpdateCheckResult.UpToDate(currentVersionName)
             }
+        } catch (e: SecurityException) {
+            UpdateCheckResult.Error(e.message ?: "安全拦截：更新请求未通过校验")
         } catch (e: Exception) {
             UpdateCheckResult.Error("网络检测异常：${e.message ?: "请稍后重试"}")
+        } finally {
+            conn?.disconnect()
         }
     }
 
     /**
      * 同时兼容两种 JSON 格式：
-     * 1) 自定义清单：`{"versionCode":3,"versionName":"1.2.0","apkUrl":"https://...","releaseNotes":"..."}`
+     * 1) 自定义清单：`{"versionCode":3,"versionName":"1.2.0","apkUrl":"https://...","sha256":"...","releaseNotes":"..."}`
      * 2) GitHub Releases API：`{"tag_name":"v1.2.0","body":"...","assets":[{"name":"*.apk","browser_download_url":"..."}]}`
      */
     internal fun parseUpdateInfo(rawJson: String): RemoteUpdateInfo? {
@@ -156,12 +244,15 @@ object AppUpdateManager {
             val notes = obj.optString("releaseNotes")
                 .ifBlank { obj.optString("changelog") }
                 .ifBlank { "发现新版本，建议更新体验最新功能。" }
+            val sha = normalizeSha256(obj.optString("sha256").ifBlank { obj.optString("apkSha256") })
+                ?: extractSha256FromNotes(notes)
             return RemoteUpdateInfo(
                 versionName = customVersionName.removePrefix("v").removePrefix("V").trim(),
                 versionCode = vCode,
                 apkUrl = customApkUrl.trim(),
                 releaseNotes = notes.trim(),
-                publishedAt = obj.optString("publishedAt").trim()
+                publishedAt = obj.optString("publishedAt").trim(),
+                sha256 = sha
             )
         }
 
@@ -187,7 +278,8 @@ object AppUpdateManager {
                     versionCode = null,
                     apkUrl = apkUrl,
                     releaseNotes = notes.trim(),
-                    publishedAt = obj.optString("published_at").trim()
+                    publishedAt = obj.optString("published_at").trim(),
+                    sha256 = extractSha256FromNotes(notes)
                 )
             }
         }
@@ -224,14 +316,17 @@ object AppUpdateManager {
         context: Context,
         apkUrl: String,
         versionName: String,
+        expectedSha256: String? = null,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ): File {
         if (!isSafeHttpsUrl(apkUrl)) {
-            throw SecurityException("安全拦截：仅允许通过 HTTPS 下载安装包")
+            throw SecurityException("安全拦截：仅允许通过公开 HTTPS 地址下载安装包")
         }
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-        // 清理旧版本缓存 APK
-        dir.listFiles()?.forEach { old -> if (old.extension == "apk") old.delete() }
+        // 清理旧版本缓存 APK 与残余分片
+        dir.listFiles()?.forEach { old ->
+            if (old.extension == "apk" || old.extension == "part") old.delete()
+        }
 
         val safeVer = versionName.replace(Regex("[^0-9A-Za-z._-]"), "_")
         val targetFile = File(dir, "smart-ledger-$safeVer.apk")
@@ -239,30 +334,35 @@ object AppUpdateManager {
 
         var conn: HttpURLConnection? = null
         try {
-            conn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "SmartLedger-Android/${BuildConfig.VERSION_NAME}")
-            }
-            val code = conn.responseCode
-            if (!conn.url.protocol.equals("https", ignoreCase = true)) {
-                throw SecurityException("安全拦截：安装包下载被重定向到非 HTTPS 地址")
-            }
+            val pair = openValidatedHttpsConnection(
+                initialUrl = apkUrl,
+                headers = mapOf("User-Agent" to "SmartLedger-Android/${BuildConfig.VERSION_NAME}"),
+                connectTimeoutMs = 15_000,
+                readTimeoutMs = 30_000
+            )
+            conn = pair.first
+            val code = pair.second
             if (code !in 200..299) {
                 throw IllegalStateException("下载失败（HTTP $code）")
             }
             val totalBytes = conn.contentLengthLong
+            if (totalBytes > MAX_APK_BYTES) {
+                throw SecurityException("安全拦截：安装包体积超过 80MB 安全上限")
+            }
             var downloaded = 0L
+            val shaDigest = MessageDigest.getInstance("SHA-256")
             conn.inputStream.use { input ->
                 FileOutputStream(tempFile).use { output ->
                     val buffer = ByteArray(16 * 1024)
                     while (true) {
                         val read = input.read(buffer)
                         if (read == -1) break
-                        output.write(buffer, 0, read)
                         downloaded += read
+                        if (downloaded > MAX_APK_BYTES) {
+                            throw SecurityException("安全拦截：安装包下载流超过 80MB 上限，已中止")
+                        }
+                        output.write(buffer, 0, read)
+                        shaDigest.update(buffer, 0, read)
                         onProgress(downloaded, totalBytes)
                     }
                     output.flush()
@@ -272,29 +372,119 @@ object AppUpdateManager {
                 tempFile.delete()
                 throw IllegalStateException("下载的文件过小，可能不是有效的 APK 安装包")
             }
-            // 安全校验：确认下载的 APK 包名与当前应用完全一致，防止恶意包替换
-            val archiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.packageManager.getPackageArchiveInfo(
-                    tempFile.absolutePath,
-                    PackageManager.PackageInfoFlags.of(0L)
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                context.packageManager.getPackageArchiveInfo(tempFile.absolutePath, 0)
+
+            // 1. 若远端清单提供了 SHA-256 摘要，先校验安装包完整性
+            val normalizedExpected = normalizeSha256(expectedSha256)
+            if (normalizedExpected != null) {
+                val actualSha = shaDigest.digest().joinToString("") { "%02x".format(it) }
+                if (!actualSha.equals(normalizedExpected, ignoreCase = true)) {
+                    tempFile.delete()
+                    throw SecurityException("安全校验失败：安装包 SHA-256 校验不一致，文件可能被篡改，已自动删除")
+                }
             }
-            if (archiveInfo == null || archiveInfo.packageName != context.packageName) {
-                tempFile.delete()
-                throw SecurityException("安全校验失败：下载的安装包包名不匹配，已自动删除")
-            }
+
+            // 2. 校验 APK 包名、防降级版本号以及与当前应用一致的签名证书指纹
+            verifyDownloadedApk(context, tempFile)
+
             if (targetFile.exists()) targetFile.delete()
             if (!tempFile.renameTo(targetFile)) {
                 tempFile.copyTo(targetFile, overwrite = true)
                 tempFile.delete()
             }
             return targetFile
+        } catch (e: Throwable) {
+            tempFile.delete()
+            throw e
         } finally {
             conn?.disconnect()
         }
+    }
+
+    private fun verifyDownloadedApk(context: Context, apkFile: File) {
+        val pm = context.packageManager
+        val archiveInfo = readPackageArchiveWithCerts(pm, apkFile.absolutePath)
+            ?: throw SecurityException("安全校验失败：无法解析安装包信息，已自动删除")
+
+        if (archiveInfo.packageName != context.packageName) {
+            throw SecurityException("安全校验失败：安装包应用包名不匹配，已自动删除")
+        }
+
+        val archiveVersionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            archiveInfo.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            archiveInfo.versionCode.toLong()
+        }
+        if (archiveVersionCode < BuildConfig.VERSION_CODE.toLong()) {
+            throw SecurityException("安全校验失败：检测到旧版本降级包（vCode=$archiveVersionCode），已拦截安装")
+        }
+
+        val installedCerts = readInstalledCertFingerprints(pm, context.packageName)
+        val archiveCerts = extractCertFingerprints(archiveInfo)
+        if (installedCerts.isNotEmpty() && (archiveCerts.isEmpty() || archiveCerts != installedCerts)) {
+            throw SecurityException("安全校验失败：安装包签名证书与当前应用不一致，已拦截并自动删除")
+        }
+    }
+
+    private fun readPackageArchiveWithCerts(pm: PackageManager, apkPath: String): PackageInfo? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val modern = pm.getPackageArchiveInfo(
+                apkPath,
+                PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+            )
+            if (modern != null && extractCertFingerprints(modern).isNotEmpty()) return modern
+            @Suppress("DEPRECATION")
+            return pm.getPackageArchiveInfo(
+                apkPath,
+                PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNATURES.toLong())
+            ) ?: modern
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            @Suppress("DEPRECATION")
+            val modern = pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNING_CERTIFICATES)
+            if (modern != null && extractCertFingerprints(modern).isNotEmpty()) return modern
+        }
+        @Suppress("DEPRECATION")
+        return pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNATURES)
+    }
+
+    private fun readInstalledCertFingerprints(pm: PackageManager, packageName: String): Set<String> {
+        val info = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    packageName,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+            }
+        }.getOrNull() ?: return emptySet()
+        return extractCertFingerprints(info)
+    }
+
+    private fun extractCertFingerprints(info: PackageInfo): Set<String> {
+        val rawSigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = info.signingInfo
+            val modernSigs = when {
+                signingInfo == null -> null
+                signingInfo.hasMultipleSigners() -> signingInfo.apkContentsSigners
+                else -> signingInfo.signingCertificateHistory
+            }
+            @Suppress("DEPRECATION")
+            modernSigs?.takeIf { it.isNotEmpty() } ?: info.signatures
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures
+        }
+        if (rawSigs.isNullOrEmpty()) return emptySet()
+        return rawSigs.map { sig ->
+            val digest = MessageDigest.getInstance("SHA-256").digest(sig.toByteArray())
+            digest.joinToString("") { "%02x".format(it) }
+        }.toSet()
     }
 
     /**

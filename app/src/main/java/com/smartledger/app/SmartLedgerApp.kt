@@ -4,7 +4,10 @@ import android.app.Application
 import com.smartledger.app.data.local.LedgerDatabase
 import com.smartledger.app.data.repository.LedgerRepository
 import com.smartledger.app.domain.currency.ExchangeRateManager
+import com.smartledger.app.security.SecurityPreferences
 import com.smartledger.app.service.BudgetNotifier
+import com.smartledger.app.service.NotificationDebugStore
+import com.smartledger.app.update.AppUpdateManager
 
 class SmartLedgerApp : Application() {
     lateinit var database: LedgerDatabase
@@ -18,6 +21,9 @@ class SmartLedgerApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        val sec = SecurityPreferences.init(this)
+        NotificationDebugStore.setSanitizationEnabled(sec.debugSanitizationEnabled)
+        AppUpdateManager.cleanupOldUpdateFiles(this)
         ExchangeRateManager.init(this)
         database = LedgerDatabase.getInstance(this)
         budgetNotifier = BudgetNotifier(this).apply { ensureChannel() }
