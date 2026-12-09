@@ -9,6 +9,7 @@ import com.smartledger.app.data.model.TransactionSource
 import com.smartledger.app.data.model.TransactionType
 import com.smartledger.app.ui.FilterState
 import com.smartledger.app.ui.SourceFilter
+import com.smartledger.app.ui.buildDailySummariesForMonth
 import com.smartledger.app.ui.manualDateToTimestampMs
 import com.smartledger.app.ui.manualYearMonthToTimestampMs
 import com.smartledger.app.ui.matchesLedgerFilter
@@ -26,6 +27,7 @@ import com.smartledger.app.domain.parser.CreditCardSmsParser
 import com.smartledger.app.domain.parser.DedupKeyGenerator
 import com.smartledger.app.domain.parser.ExclusionMatcher
 import com.smartledger.app.domain.parser.NotificationParser
+import com.smartledger.app.domain.parser.PaymentAccessibilityParser
 import com.smartledger.app.update.AppUpdateManager
 import net.lingala.zip4j.io.outputstream.ZipOutputStream as Zip4jOutputStream
 import net.lingala.zip4j.model.ZipParameters
@@ -628,5 +630,95 @@ class ParserAndExclusionTest {
         // 渠道筛选匹配验证
         assertTrue(matchesSourceFilter(TransactionSource.TNG_NOTIFICATION, SourceFilter.TNG))
         assertTrue(matchesSourceFilter(TransactionSource.BOC_NOTIFICATION, SourceFilter.BOC))
+    }
+
+    @Test
+    fun parseAccessibilityPaymentSuccessScreensAndRejectHistoryPages() {
+        val rates = ExchangeRatesSnapshot(usdToCny = 7.20, jpyToCny = 0.048, myrToCny = 1.62)
+
+        // 1. 微信小程序支付成功页（¥ 与数字拆成两行节点）
+        val wechatMiniProgram = PaymentAccessibilityParser.parseWithReason(
+            packageName = NotificationParser.WECHAT_PACKAGE,
+            screenTexts = listOf("支付成功", "霸王茶姬点单小程序", "¥", "18.50", "完成"),
+            ratesSnapshot = rates
+        )
+        assertNotNull(wechatMiniProgram.transaction)
+        assertEquals(TransactionSource.WECHAT_NOTIFICATION, wechatMiniProgram.transaction!!.source)
+        assertEquals(1850L, wechatMiniProgram.transaction!!.amountCents)
+        assertEquals("霸王茶姬点单小程序", wechatMiniProgram.transaction!!.counterparty)
+
+        // 2. TNG 支付成功页（RM 折算）
+        val tngScreen = PaymentAccessibilityParser.parseWithReason(
+            packageName = NotificationParser.TNG_PACKAGE,
+            screenTexts = listOf("Payment Successful", "RM 12.80", "Paid to", "Zus Coffee", "Done"),
+            ratesSnapshot = rates
+        )
+        assertNotNull(tngScreen.transaction)
+        assertEquals(TransactionSource.TNG_NOTIFICATION, tngScreen.transaction!!.source)
+        assertEquals(2074L, tngScreen.transaction!!.amountCents) // 12.80 * 1.62 = 20.736 -> 2074
+        assertEquals("Zus Coffee", tngScreen.transaction!!.counterparty)
+
+        // 3. 历史账单详情页与退款页必须拒绝
+        val historyPage = PaymentAccessibilityParser.parseWithReason(
+            packageName = NotificationParser.WECHAT_PACKAGE,
+            screenTexts = listOf("账单详情", "支付成功", "瑞幸咖啡", "¥29.00", "交易单号", "42000023456"),
+            ratesSnapshot = rates
+        )
+        assertNull(historyPage.transaction)
+
+        val refundPage = PaymentAccessibilityParser.parseWithReason(
+            packageName = NotificationParser.WECHAT_PACKAGE,
+            screenTexts = listOf("退款成功", "哔哩哔哩会员购", "¥10.00", "完成"),
+            ratesSnapshot = rates
+        )
+        assertNull(refundPage.transaction)
+    }
+
+    @Test
+    fun buildDailySummariesAggregatesMonthDaysAndSkipsExcluded() {
+        val tsDay5 = manualDateToTimestampMs("2026-12-05")
+        val tsDay12 = manualDateToTimestampMs("2026-12-12")
+        val txs = listOf(
+            TransactionEntity(
+                amountCents = 2500L,
+                type = TransactionType.EXPENSE,
+                source = TransactionSource.WECHAT_NOTIFICATION,
+                category = ExpenseCategory.DINING,
+                counterparty = "蜜雪冰城",
+                timestamp = tsDay5,
+                dedupKey = "d1"
+            ),
+            TransactionEntity(
+                amountCents = 9900L,
+                type = TransactionType.EXPENSE,
+                source = TransactionSource.ALIPAY_NOTIFICATION,
+                category = ExpenseCategory.OTHER,
+                counterparty = "屏蔽项",
+                timestamp = tsDay5,
+                isExcluded = true,
+                dedupKey = "d2"
+            ),
+            TransactionEntity(
+                amountCents = 50000L,
+                type = TransactionType.INCOME,
+                source = TransactionSource.MANUAL,
+                category = ExpenseCategory.OTHER,
+                counterparty = "兼职收入",
+                timestamp = tsDay12,
+                dedupKey = "d3"
+            )
+        )
+
+        val days = buildDailySummariesForMonth("2026-12", txs)
+        assertEquals(31, days.size)
+        val day5 = days.first { it.date == "2026-12-05" }
+        assertEquals(2500L, day5.expenseCents)
+        assertEquals(0L, day5.incomeCents)
+        assertEquals(2, day5.txCount)
+
+        val day12 = days.first { it.date == "2026-12-12" }
+        assertEquals(0L, day12.expenseCents)
+        assertEquals(50000L, day12.incomeCents)
+        assertEquals(1, day12.txCount)
     }
 }

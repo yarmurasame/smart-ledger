@@ -7,7 +7,9 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
 import com.smartledger.app.data.model.BudgetEntity
+import com.smartledger.app.data.model.CounterpartyCategoryRuleEntity
 import com.smartledger.app.data.model.ExclusionRuleEntity
+import com.smartledger.app.data.model.ExpenseCategory
 import com.smartledger.app.data.model.PendingDuplicateEntity
 import com.smartledger.app.data.model.TransactionEntity
 import kotlinx.coroutines.flow.Flow
@@ -89,6 +91,12 @@ interface TransactionDao {
     @Query("UPDATE transactions SET isExcluded = :excluded, excludedReason = :reason WHERE id = :id")
     suspend fun setExcluded(id: Long, excluded: Boolean, reason: String?)
 
+    @Query("UPDATE transactions SET category = :category WHERE TRIM(counterparty) = TRIM(:counterparty)")
+    suspend fun updateCategoryByCounterparty(counterparty: String, category: ExpenseCategory): Int
+
+    @Query("SELECT COUNT(*) FROM transactions WHERE TRIM(counterparty) = TRIM(:counterparty)")
+    suspend fun countByCounterparty(counterparty: String): Int
+
     @Query("DELETE FROM transactions WHERE source = :sourceName")
     suspend fun deleteBySource(sourceName: String): Int
 
@@ -163,4 +171,22 @@ interface PendingDuplicateDao {
 
     @Query("DELETE FROM pending_duplicates")
     suspend fun deleteAll(): Int
+}
+
+@Dao
+interface CounterpartyCategoryRuleDao {
+    @Query("SELECT * FROM counterparty_category_rules ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<CounterpartyCategoryRuleEntity>>
+
+    @Query("SELECT * FROM counterparty_category_rules")
+    suspend fun getAllOnce(): List<CounterpartyCategoryRuleEntity>
+
+    @Query("SELECT * FROM counterparty_category_rules WHERE TRIM(counterparty) = TRIM(:counterparty) LIMIT 1")
+    suspend fun findByCounterparty(counterparty: String): CounterpartyCategoryRuleEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(rule: CounterpartyCategoryRuleEntity): Long
+
+    @Query("DELETE FROM counterparty_category_rules WHERE id = :id")
+    suspend fun deleteById(id: Long)
 }

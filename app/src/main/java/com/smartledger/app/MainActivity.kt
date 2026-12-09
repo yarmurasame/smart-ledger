@@ -57,6 +57,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.smartledger.app.service.PaymentAccessibilityService
 import com.smartledger.app.ui.LedgerViewModel
 import com.smartledger.app.ui.screens.RulesAndSettingsScreen
 import com.smartledger.app.ui.screens.StatsScreen
@@ -91,12 +92,14 @@ private fun SmartLedgerRoot(viewModel: LedgerViewModel) {
     var currentTab by rememberSaveable { mutableIntStateOf(0) }
 
     var notificationAccessEnabled by remember { mutableStateOf(isNotificationListenerEnabled(context)) }
+    var accessibilityEnabled by remember { mutableStateOf(PaymentAccessibilityService.isEnabledInSettings(context)) }
     var smsGranted by remember { mutableStateOf(hasSmsPermissions(context)) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 notificationAccessEnabled = isNotificationListenerEnabled(context)
+                accessibilityEnabled = PaymentAccessibilityService.isEnabledInSettings(context)
                 smsGranted = hasSmsPermissions(context)
             }
         }
@@ -187,6 +190,7 @@ private fun SmartLedgerRoot(viewModel: LedgerViewModel) {
                     onExcludeCounterpartyRule = viewModel::excludeCounterpartyByRule,
                     onUnblockCounterpartyRule = viewModel::unblockCounterpartyByRule,
                     onUpdateCategory = viewModel::updateTransactionCategory,
+                    onApplyCategoryToCounterparty = viewModel::applyCategoryToCounterparty,
                     onDelete = viewModel::deleteTransaction,
                     onDeleteBatch = viewModel::deleteTransactions,
                     onDeleteAll = viewModel::deleteAllTransactions,
@@ -205,7 +209,12 @@ private fun SmartLedgerRoot(viewModel: LedgerViewModel) {
                     onJumpToMonth = { ym ->
                         viewModel.selectMonth(ym)
                         currentTab = 0
-                    }
+                    },
+                    onJumpToDate = { dateStr ->
+                        viewModel.selectSingleDate(dateStr)
+                        currentTab = 0
+                    },
+                    onApplyCategoryToCounterparty = viewModel::applyCategoryToCounterparty
                 )
 
                 2 -> RulesAndSettingsScreen(
@@ -213,9 +222,16 @@ private fun SmartLedgerRoot(viewModel: LedgerViewModel) {
                     exchangeRateState = exchangeRateState,
                     updateState = updateState,
                     notificationAccessEnabled = notificationAccessEnabled,
+                    accessibilityServiceEnabled = accessibilityEnabled,
                     smsPermissionGranted = smsGranted,
                     onOpenNotificationSettings = {
                         val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(intent)
+                    },
+                    onOpenAccessibilitySettings = {
+                        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                         context.startActivity(intent)
@@ -257,6 +273,7 @@ private fun SmartLedgerRoot(viewModel: LedgerViewModel) {
                     onAddExclusionRule = viewModel::addExclusionRule,
                     onToggleExclusionRule = viewModel::toggleExclusionRule,
                     onDeleteExclusionRule = viewModel::deleteExclusionRule,
+                    onDeleteCategoryRule = viewModel::deleteCategoryRule,
                     onSimulateCapture = viewModel::simulateSampleCapture,
                     onDeleteAllTransactions = viewModel::deleteAllTransactions,
                     onSaveUpdateSettings = { source, autoCheck ->

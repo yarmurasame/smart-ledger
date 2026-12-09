@@ -31,7 +31,7 @@
             </intent-filter>
         </activity>
 
-        <!-- 微信 / 支付宝支付通知监听服务 -->
+        <!-- 微信 / 支付宝 / TNG / 中国银行支付通知监听服务 -->
         <service
             android:name=".service.PaymentNotificationListenerService"
             android:exported="true"
@@ -40,6 +40,20 @@
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
+        </service>
+
+        <!-- 无障碍读屏自动记账服务（补齐微信小程序等不弹通知的支付成功页） -->
+        <service
+            android:name=".service.PaymentAccessibilityService"
+            android:exported="true"
+            android:label="@string/accessibility_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
         </service>
 
         <!-- 银行信用卡消费短信广播接收器 -->

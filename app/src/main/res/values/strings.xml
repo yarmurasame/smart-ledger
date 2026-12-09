@@ -1,4 +1,6 @@
 <resources>
     <string name="app_name">星记账</string>
     <string name="notification_listener_label">星记账自动记账通知监听</string>
+    <string name="accessibility_service_label">星记账支付成功页无障碍读屏记账</string>
+    <string name="accessibility_service_description">仅在微信（含小程序）、支付宝、TNG eWallet 及中国银行出现「支付成功」页面时自动读取商户与金额记账，不读取聊天记录或密码，数据仅保存在本机。</string>
 </resources>

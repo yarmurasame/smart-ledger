@@ -1,5 +1,6 @@
 package com.smartledger.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,22 +22,29 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -51,11 +59,15 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.smartledger.app.data.model.ExpenseCategory
 import com.smartledger.app.data.model.TransactionType
 import com.smartledger.app.domain.parser.AmountParser
 import com.smartledger.app.ui.CategoryStat
+import com.smartledger.app.ui.DailySummary
 import com.smartledger.app.ui.DateScopeMode
 import com.smartledger.app.ui.LedgerUiState
+import com.smartledger.app.ui.MonthlySummary
 import com.smartledger.app.ui.components.LedgerDateRangeDialog
 import com.smartledger.app.ui.components.LedgerSingleDatePickerDialog
 import com.smartledger.app.ui.timestampToYearMonth
@@ -77,11 +89,14 @@ fun StatsScreen(
     onSelectSingleDate: (String) -> Unit,
     onSelectDateRange: (String, String) -> Unit,
     onSaveBudget: (Long, Int) -> Unit,
-    onJumpToMonth: (String) -> Unit
+    onJumpToMonth: (String) -> Unit,
+    onJumpToDate: (String) -> Unit,
+    onApplyCategoryToCounterparty: (String, ExpenseCategory, Boolean) -> Unit
 ) {
     var statsMode by remember { mutableStateOf(StatsMode.SINGLE_MONTH) }
     var showSingleDatePicker by remember { mutableStateOf(false) }
     var showDateRangeDialog by remember { mutableStateOf(false) }
+    var counterpartyForTagDialog by remember { mutableStateOf<String?>(null) }
 
     // 候选月份列表：最近 12 个月 ∪ 数据库已有记录的全部月份，按时间倒序去重
     val candidateMonths = remember(state.monthlySummaries, state.yearMonth) {
@@ -144,6 +159,13 @@ fun StatsScreen(
 
         if (statsMode == StatsMode.MULTI_MONTH) {
             item {
+                MonthlyBarChartCard(
+                    currentYearMonth = state.yearMonth,
+                    monthlySummaries = state.monthlySummaries,
+                    onJumpToMonth = onJumpToMonth
+                )
+            }
+            item {
                 MultiMonthSummarySection(
                     state = state,
                     candidateMonths = candidateMonths,
@@ -195,6 +217,25 @@ fun StatsScreen(
                             DateScopeMode.MONTH -> showDateRangeDialog = true
                         }
                     }
+                )
+            }
+
+            // 每月收支柱状图（点击柱子直跳当月流水）
+            item {
+                MonthlyBarChartCard(
+                    currentYearMonth = state.yearMonth,
+                    monthlySummaries = state.monthlySummaries,
+                    onJumpToMonth = onJumpToMonth
+                )
+            }
+
+            // 单月每天收支柱状图（点击柱子直跳当天流水）
+            item {
+                DailyBarChartCard(
+                    yearMonth = state.yearMonth,
+                    selectedSingleDate = if (state.dateScope.mode == DateScopeMode.SINGLE_DAY) state.dateScope.singleDate else null,
+                    dailySummaries = state.selectedMonthDailySummaries,
+                    onJumpToDate = onJumpToDate
                 )
             }
 
@@ -308,12 +349,21 @@ fun StatsScreen(
                                 } else 0f
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(sourceName, style = MaterialTheme.typography.bodyMedium)
                                     Text(
-                                        "¥${AmountParser.formatCents(cents)} (${(ratio * 100).toInt()}%)",
-                                        fontWeight = FontWeight.SemiBold
+                                        text = sourceName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = "¥${AmountParser.formatCents(cents)} (${(ratio * 100).toInt()}%)",
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                                 LinearProgressIndicator(
@@ -338,18 +388,47 @@ fun StatsScreen(
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
+                            Text(
+                                text = "点击任意收款方，可一键给它全部记录贴上分类标签",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             state.topCounterparties.forEachIndexed { idx, item ->
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { counterpartyForTagDialog = item.counterparty }
+                                        .padding(vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = "${idx + 1}. ${item.counterparty} (${item.count}笔)",
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "${idx + 1}. ${item.counterparty}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "(${item.count}笔)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                     Text(
                                         text = "¥${AmountParser.formatCents(item.amountCents)}",
-                                        fontWeight = FontWeight.SemiBold
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                             }
@@ -383,6 +462,27 @@ fun StatsScreen(
             onConfirm = { start, end ->
                 onSelectDateRange(start, end)
                 showDateRangeDialog = false
+            }
+        )
+    }
+
+    counterpartyForTagDialog?.let { party ->
+        val totalCount = remember(party, state.allTransactions) {
+            state.allTransactions.count { it.counterparty == party }
+        }
+        val currentRuleCat = remember(party, state.categoryRules, state.allTransactions) {
+            state.categoryRules.firstOrNull { it.counterparty.equals(party, ignoreCase = true) }?.category
+                ?: state.allTransactions.firstOrNull { it.counterparty == party }?.category
+                ?: ExpenseCategory.OTHER
+        }
+        BatchTagCounterpartyDialog(
+            counterparty = party,
+            recordCount = totalCount,
+            initialCategory = currentRuleCat,
+            onDismiss = { counterpartyForTagDialog = null },
+            onConfirm = { cat, rememberRule ->
+                onApplyCategoryToCounterparty(party, cat, rememberRule)
+                counterpartyForTagDialog = null
             }
         )
     }
@@ -465,19 +565,24 @@ private fun MonthIncomeBreakdownCard(state: LedgerUiState) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "${state.periodLabel} 收入明细 (${state.monthIncomeTransactions.size}笔)",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
                 Text(
                     text = "+¥${AmountParser.formatCents(state.monthValidIncomeCents)}",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF4CAF50)
+                    color = Color(0xFF4CAF50),
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
             if (state.monthIncomeTransactions.isEmpty()) {
@@ -514,7 +619,9 @@ private fun MonthIncomeBreakdownCard(state: LedgerUiState) {
                             text = "+¥${AmountParser.formatCents(tx.amountCents)}",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF4CAF50)
+                            color = Color(0xFF4CAF50),
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -721,16 +828,22 @@ private fun MultiMonthSummarySection(
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     text = "$ym (${summary?.txCount ?: 0}笔)",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
                                 Text(
                                     text = "支 ¥${AmountParser.formatCents(exp)} · 收 ¥${AmountParser.formatCents(inc)}",
-                                    style = MaterialTheme.typography.bodySmall
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                             Spacer(modifier = Modifier.height(4.dp))
@@ -855,9 +968,12 @@ private fun CategoryBarRow(stat: CategoryStat) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Box(
                     modifier = Modifier
                         .size(10.dp)
@@ -865,12 +981,19 @@ private fun CategoryBarRow(stat: CategoryStat) {
                         .background(Color(stat.category.colorHex))
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("${stat.category.displayName} (${stat.count}笔)", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    text = "${stat.category.displayName} (${stat.count}笔)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             Text(
                 text = "¥${AmountParser.formatCents(stat.amountCents)} · ${(stat.ratio * 100).toInt()}%",
                 style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false
             )
         }
         Spacer(modifier = Modifier.height(4.dp))
@@ -883,4 +1006,392 @@ private fun CategoryBarRow(stat: CategoryStat) {
             color = Color(stat.category.colorHex)
         )
     }
+}
+
+@Composable
+private fun MonthlyBarChartCard(
+    currentYearMonth: String,
+    monthlySummaries: Map<String, MonthlySummary>,
+    onJumpToMonth: (String) -> Unit
+) {
+    val initialYear = currentYearMonth.substringBefore("-").toIntOrNull()
+        ?: Calendar.getInstance().get(Calendar.YEAR)
+    var displayYear by remember(currentYearMonth) { mutableIntStateOf(initialYear) }
+    var showIncomeBars by remember { mutableStateOf(true) }
+
+    val months = remember(displayYear, monthlySummaries) {
+        (1..12).map { m ->
+            val ym = "%04d-%02d".format(displayYear, m)
+            val s = monthlySummaries[ym]
+            Triple(
+                ym,
+                "${m}月",
+                Pair(s?.expenseCents ?: 0L, s?.incomeCents ?: 0L)
+            )
+        }
+    }
+    val maxCents = remember(months, showIncomeBars) {
+        months.maxOfOrNull { (_, _, pair) ->
+            if (showIncomeBars) maxOf(pair.first, pair.second) else pair.first
+        }?.coerceAtLeast(1L) ?: 1L
+    }
+    val yearExpense = remember(months) { months.sumOf { it.third.first } }
+    val yearIncome = remember(months) { months.sumOf { it.third.second } }
+
+    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${displayYear}年 每月收支柱状图",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { displayYear-- }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.ChevronLeft, contentDescription = "上一年")
+                    }
+                    IconButton(onClick = { displayYear++ }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.ChevronRight, contentDescription = "下一年")
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ChartLegendDot(color = Color(0xFFEF5350), label = "支出 ¥${formatShortYuan(yearExpense)}")
+                    if (showIncomeBars) {
+                        ChartLegendDot(color = Color(0xFF4CAF50), label = "收入 ¥${formatShortYuan(yearIncome)}")
+                    }
+                }
+                FilterChip(
+                    selected = showIncomeBars,
+                    onClick = { showIncomeBars = !showIncomeBars },
+                    label = { Text(if (showIncomeBars) "收支对比" else "仅看支出", style = MaterialTheme.typography.labelSmall) }
+                )
+            }
+
+            Text(
+                text = "点击任意月份柱子，直接跳转查看该月账单流水",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.Bottom
+            ) {
+                months.forEach { (ym, label, pair) ->
+                    val (expCents, incCents) = pair
+                    val isCurrent = ym == currentYearMonth
+                    BarChartColumnItem(
+                        label = label,
+                        expenseCents = expCents,
+                        incomeCents = incCents,
+                        maxCents = maxCents,
+                        showIncome = showIncomeBars,
+                        highlighted = isCurrent,
+                        columnWidthDp = 46,
+                        onClick = { onJumpToMonth(ym) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DailyBarChartCard(
+    yearMonth: String,
+    selectedSingleDate: String?,
+    dailySummaries: List<DailySummary>,
+    onJumpToDate: (String) -> Unit
+) {
+    var showIncomeBars by remember { mutableStateOf(true) }
+    val maxCents = remember(dailySummaries, showIncomeBars) {
+        dailySummaries.maxOfOrNull { day ->
+            if (showIncomeBars) maxOf(day.expenseCents, day.incomeCents) else day.expenseCents
+        }?.coerceAtLeast(1L) ?: 1L
+    }
+    val activeDays = remember(dailySummaries) { dailySummaries.count { it.txCount > 0 } }
+    val peakDay = remember(dailySummaries) { dailySummaries.maxByOrNull { it.expenseCents } }
+
+    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "$yearMonth 每天收支柱状图",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    val peakDesc = if (peakDay != null && peakDay.expenseCents > 0L) {
+                        "有消费 $activeDays 天 · 最高 ${peakDay.dayOfMonth}日 ¥${AmountParser.formatCents(peakDay.expenseCents)}"
+                    } else {
+                        "本月暂无有效收支记录"
+                    }
+                    Text(
+                        text = peakDesc,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                FilterChip(
+                    selected = showIncomeBars,
+                    onClick = { showIncomeBars = !showIncomeBars },
+                    label = { Text(if (showIncomeBars) "收支对比" else "仅看支出", style = MaterialTheme.typography.labelSmall) }
+                )
+            }
+
+            Text(
+                text = "左右滑动查看每天收支，点击任意日期柱子直跳当天记录",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.Bottom
+            ) {
+                dailySummaries.forEach { day ->
+                    val isCurrent = day.date == selectedSingleDate
+                    BarChartColumnItem(
+                        label = "${day.dayOfMonth}日",
+                        expenseCents = day.expenseCents,
+                        incomeCents = day.incomeCents,
+                        maxCents = maxCents,
+                        showIncome = showIncomeBars,
+                        highlighted = isCurrent,
+                        columnWidthDp = 40,
+                        onClick = { onJumpToDate(day.date) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BarChartColumnItem(
+    label: String,
+    expenseCents: Long,
+    incomeCents: Long,
+    maxCents: Long,
+    showIncome: Boolean,
+    highlighted: Boolean,
+    columnWidthDp: Int,
+    onClick: () -> Unit
+) {
+    val barAreaHeight = 112.dp
+    val expRatio = (expenseCents.toFloat() / maxCents.toFloat()).coerceIn(0f, 1f)
+    val incRatio = (incomeCents.toFloat() / maxCents.toFloat()).coerceIn(0f, 1f)
+    val topAmount = when {
+        expenseCents > 0L -> formatShortYuan(expenseCents)
+        showIncome && incomeCents > 0L -> "+${formatShortYuan(incomeCents)}"
+        else -> ""
+    }
+
+    Surface(
+        modifier = Modifier
+            .width(columnWidthDp.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        color = if (highlighted) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        } else {
+            Color.Transparent
+        },
+        border = if (highlighted) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 3.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = topAmount,
+                fontSize = 9.sp,
+                lineHeight = 11.sp,
+                color = if (expenseCents > 0L) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    Color(0xFF4CAF50)
+                },
+                maxLines = 1,
+                softWrap = false
+            )
+            Spacer(modifier = Modifier.height(3.dp))
+            Box(
+                modifier = Modifier
+                    .height(barAreaHeight)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    val expHeight = if (expenseCents > 0L) {
+                        (barAreaHeight * expRatio).coerceAtLeast(4.dp)
+                    } else {
+                        2.dp
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(if (showIncome) 11.dp else 18.dp)
+                            .height(expHeight)
+                            .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                            .background(
+                                if (expenseCents > 0L) Color(0xFFEF5350)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                            )
+                    )
+                    if (showIncome) {
+                        val incHeight = if (incomeCents > 0L) {
+                            (barAreaHeight * incRatio).coerceAtLeast(4.dp)
+                        } else {
+                            2.dp
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(11.dp)
+                                .height(incHeight)
+                                .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                                .background(
+                                    if (incomeCents > 0L) Color(0xFF4CAF50)
+                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                )
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Normal,
+                color = if (highlighted) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChartLegendDot(color: Color, label: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(color)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+private fun formatShortYuan(cents: Long): String {
+    val yuan = cents / 100.0
+    return when {
+        yuan >= 10000.0 -> String.format(Locale.US, "%.1fw", yuan / 10000.0)
+        yuan >= 1000.0 -> String.format(Locale.US, "%.1fk", yuan / 1000.0)
+        cents % 100L == 0L -> (cents / 100L).toString()
+        else -> String.format(Locale.US, "%.0f", yuan)
+    }
+}
+
+@Composable
+private fun BatchTagCounterpartyDialog(
+    counterparty: String,
+    recordCount: Int,
+    initialCategory: ExpenseCategory,
+    onDismiss: () -> Unit,
+    onConfirm: (ExpenseCategory, Boolean) -> Unit
+) {
+    var selectedCategory by remember(counterparty) { mutableStateOf(initialCategory) }
+    var rememberRule by remember(counterparty) { mutableStateOf(true) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("批量设置收款方分类") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "收款方：$counterparty（共 $recordCount 笔历史记录）",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "选择要统一贴上的分类标签：",
+                    style = MaterialTheme.typography.labelMedium
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ExpenseCategory.entries.forEach { cat ->
+                        FilterChip(
+                            selected = selectedCategory == cat,
+                            onClick = { selectedCategory = cat },
+                            label = { Text(cat.displayName) }
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.clickable { rememberRule = !rememberRule }
+                ) {
+                    Checkbox(
+                        checked = rememberRule,
+                        onCheckedChange = { rememberRule = it }
+                    )
+                    Text(
+                        text = "记住规则：以后新入账的「$counterparty」自动归类为「${selectedCategory.displayName}」",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onConfirm(selectedCategory, rememberRule) }) {
+                Text("应用到全部 $recordCount 笔")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
 }

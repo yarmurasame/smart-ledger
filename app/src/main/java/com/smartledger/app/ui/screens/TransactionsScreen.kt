@@ -122,6 +122,7 @@ fun TransactionsScreen(
     onExcludeCounterpartyRule: (String) -> Unit,
     onUnblockCounterpartyRule: (TransactionEntity) -> Unit,
     onUpdateCategory: (TransactionEntity, ExpenseCategory) -> Unit,
+    onApplyCategoryToCounterparty: (String, ExpenseCategory, Boolean) -> Unit,
     onDelete: (TransactionEntity) -> Unit,
     onDeleteBatch: (Set<Long>) -> Unit,
     onDeleteAll: () -> Unit,
@@ -670,8 +671,16 @@ fun TransactionsScreen(
     }
 
     selectedTx?.let { tx ->
+        val samePartyCount = remember(tx.counterparty, state.allTransactions) {
+            state.allTransactions.count { it.counterparty == tx.counterparty }
+        }
+        val existingCategoryRule = remember(tx.counterparty, state.categoryRules) {
+            state.categoryRules.firstOrNull { it.counterparty.equals(tx.counterparty, ignoreCase = true) }
+        }
         TransactionDetailDialog(
             tx = tx,
+            sameCounterpartyCount = samePartyCount,
+            savedCategoryRule = existingCategoryRule?.category,
             exclusionRules = state.exclusionRules,
             onDismiss = { selectedTxId = null },
             onToggleExcluded = {
@@ -685,6 +694,9 @@ fun TransactionsScreen(
             },
             onUpdateCategory = { newCat ->
                 onUpdateCategory(tx, newCat)
+            },
+            onApplyCategoryToAll = { cat, rememberRule ->
+                onApplyCategoryToCounterparty(tx.counterparty, cat, rememberRule)
             },
             onDelete = {
                 selectedTxId = null
@@ -1235,7 +1247,9 @@ private fun TransactionRowCard(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = if (tx.type == TransactionType.INCOME) Color(0xFF4CAF50) else MaterialTheme.colorScheme.onSurface,
-                textDecoration = if (tx.isExcluded) TextDecoration.LineThrough else TextDecoration.None
+                textDecoration = if (tx.isExcluded) TextDecoration.LineThrough else TextDecoration.None,
+                maxLines = 1,
+                softWrap = false
             )
 
             if (!selectionMode) {
@@ -1411,15 +1425,19 @@ private fun PendingDuplicatesReviewDialog(
 @Composable
 private fun TransactionDetailDialog(
     tx: TransactionEntity,
+    sameCounterpartyCount: Int,
+    savedCategoryRule: ExpenseCategory?,
     exclusionRules: List<ExclusionRuleEntity>,
     onDismiss: () -> Unit,
     onToggleExcluded: () -> Unit,
     onExcludeCounterpartyRule: () -> Unit,
     onUnblockCounterpartyRule: () -> Unit,
     onUpdateCategory: (ExpenseCategory) -> Unit,
+    onApplyCategoryToAll: (ExpenseCategory, Boolean) -> Unit,
     onDelete: () -> Unit
 ) {
     val timeFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA) }
+    var rememberCategoryRule by remember(tx.counterparty) { mutableStateOf(true) }
     val matchedRule = remember(tx, exclusionRules) {
         ExclusionMatcher.findMatchingRule(
             counterparty = tx.counterparty,
@@ -1468,6 +1486,44 @@ private fun TransactionDetailDialog(
                             onClick = { onUpdateCategory(cat) },
                             label = { Text(cat.displayName) }
                         )
+                    }
+                }
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (savedCategoryRule != null) {
+                            Text(
+                                text = "已绑定固定分类：${savedCategoryRule.displayName}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.clickable { rememberCategoryRule = !rememberCategoryRule }
+                        ) {
+                            Checkbox(
+                                checked = rememberCategoryRule,
+                                onCheckedChange = { rememberCategoryRule = it }
+                            )
+                            Text(
+                                text = "记住规则：以后此收款方自动归类为「${tx.category.displayName}」",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onApplyCategoryToAll(tx.category, rememberCategoryRule) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("应用「${tx.category.displayName}」到该收款方全部 $sameCounterpartyCount 笔记录")
+                        }
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

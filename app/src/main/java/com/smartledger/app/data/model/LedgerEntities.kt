@@ -68,6 +68,21 @@ data class BudgetEntity(
 )
 
 /**
+ * 收款方固定分类规则：把某个收款方的所有历史与未来交易统一贴上同一分类标签。
+ */
+@Entity(
+    tableName = "counterparty_category_rules",
+    indices = [Index(value = ["counterparty"], unique = true)]
+)
+data class CounterpartyCategoryRuleEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val counterparty: String,
+    val category: ExpenseCategory,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+/**
  * 疑似重复待用户人工确认队列：避免把短时间内同金额的真实多笔消费误删。
  */
 @Entity(tableName = "pending_duplicates")

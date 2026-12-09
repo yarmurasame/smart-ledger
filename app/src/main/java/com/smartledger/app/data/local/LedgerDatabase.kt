@@ -8,6 +8,7 @@ import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.smartledger.app.data.model.BudgetEntity
+import com.smartledger.app.data.model.CounterpartyCategoryRuleEntity
 import com.smartledger.app.data.model.ExclusionRuleEntity
 import com.smartledger.app.data.model.PendingDuplicateEntity
 import com.smartledger.app.data.model.TransactionEntity
@@ -17,9 +18,10 @@ import com.smartledger.app.data.model.TransactionEntity
         TransactionEntity::class,
         ExclusionRuleEntity::class,
         BudgetEntity::class,
-        PendingDuplicateEntity::class
+        PendingDuplicateEntity::class,
+        CounterpartyCategoryRuleEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -28,6 +30,7 @@ abstract class LedgerDatabase : RoomDatabase() {
     abstract fun exclusionRuleDao(): ExclusionRuleDao
     abstract fun budgetDao(): BudgetDao
     abstract fun pendingDuplicateDao(): PendingDuplicateDao
+    abstract fun counterpartyCategoryRuleDao(): CounterpartyCategoryRuleDao
 
     companion object {
         @Volatile
@@ -60,6 +63,27 @@ abstract class LedgerDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `counterparty_category_rules` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `counterparty` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE UNIQUE INDEX IF NOT EXISTS `index_counterparty_category_rules_counterparty`
+                    ON `counterparty_category_rules` (`counterparty`)
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): LedgerDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -67,7 +91,7 @@ abstract class LedgerDatabase : RoomDatabase() {
                     LedgerDatabase::class.java,
                     "smart_ledger.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

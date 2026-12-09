@@ -47,6 +47,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.smartledger.app.BuildConfig
+import com.smartledger.app.data.model.CounterpartyCategoryRuleEntity
 import com.smartledger.app.data.model.ExclusionAction
 import com.smartledger.app.data.model.ExclusionMatchType
 import com.smartledger.app.data.model.ExclusionRuleEntity
@@ -79,8 +80,10 @@ fun RulesAndSettingsScreen(
     exchangeRateState: ExchangeRateUiState,
     updateState: UpdateUiState,
     notificationAccessEnabled: Boolean,
+    accessibilityServiceEnabled: Boolean,
     smsPermissionGranted: Boolean,
     onOpenNotificationSettings: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
     onRequestSmsPermission: () -> Unit,
     onScanSmsRange: (String?, String?, String) -> Unit,
     onResetAndRescanSmsRange: (String?, String?, String) -> Unit,
@@ -90,6 +93,7 @@ fun RulesAndSettingsScreen(
     onAddExclusionRule: (String, ExclusionMatchType, ExclusionAction, String) -> Unit,
     onToggleExclusionRule: (ExclusionRuleEntity) -> Unit,
     onDeleteExclusionRule: (ExclusionRuleEntity) -> Unit,
+    onDeleteCategoryRule: (CounterpartyCategoryRuleEntity) -> Unit,
     onSimulateCapture: (String) -> Unit,
     onDeleteAllTransactions: () -> Unit,
     onSaveUpdateSettings: (String, Boolean) -> Unit,
@@ -105,6 +109,7 @@ fun RulesAndSettingsScreen(
     var showDebugLogPanel by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val listenerConnected by NotificationDebugStore.serviceConnected.collectAsState()
+    val accessibilityConnected by NotificationDebugStore.accessibilityConnected.collectAsState()
     val captureAllApps by NotificationDebugStore.captureAllApps.collectAsState()
     val debugEntries by NotificationDebugStore.entries.collectAsState()
     val debugTimeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
@@ -312,6 +317,35 @@ fun RulesAndSettingsScreen(
                         }
                         OutlinedButton(onClick = onOpenNotificationSettings) {
                             Text(if (notificationAccessEnabled) "去检查" else "去开启")
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("无障碍支付结果页自动记账（微信小程序必开）", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = when {
+                                    accessibilityServiceEnabled && accessibilityConnected ->
+                                        "已开启且运行中 · 支付成功页自动抓金额（解决微信小程序与前台支付不弹通知）"
+                                    accessibilityServiceEnabled ->
+                                        "系统已勾选但未活跃（可在无障碍设置里关闭再重开）"
+                                    else ->
+                                        "未开启 · 仅读取微信/支付宝/TNG/中行支付成功页，不读聊天内容"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (accessibilityServiceEnabled && !accessibilityConnected) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                        OutlinedButton(onClick = onOpenAccessibilitySettings) {
+                            Text(if (accessibilityServiceEnabled) "去检查" else "去开启")
                         }
                     }
 
@@ -742,6 +776,49 @@ fun RulesAndSettingsScreen(
             }
         }
 
+        // 4.2 收款方固定分类规则
+        if (state.categoryRules.isNotEmpty()) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "收款方固定分类规则（${state.categoryRules.size}条）",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "在流水详情或统计排行中批量贴标签并勾选「记住规则」后会自动保存，今后同收款方入账自动归类。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        state.categoryRules.forEach { rule ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = rule.counterparty,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = "固定分类：${rule.category.displayName}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                IconButton(onClick = { onDeleteCategoryRule(rule) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "删除固定分类规则")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 4.5 账单数据管理与一键清空
         item {
             Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
@@ -771,7 +848,7 @@ fun RulesAndSettingsScreen(
                         Text("  一键删除全部记账记录")
                     }
                     Text(
-                        text = "清空流水不会删除你的屏蔽规则、汇率参数与月度预算设置。",
+                        text = "清空流水不会删除你的屏蔽规则、固定分类规则、汇率参数与月度预算设置。",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

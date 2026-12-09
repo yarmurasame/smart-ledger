@@ -25,6 +25,9 @@ object NotificationDebugStore {
     private val _serviceConnected = MutableStateFlow(false)
     val serviceConnected: StateFlow<Boolean> = _serviceConnected
 
+    private val _accessibilityConnected = MutableStateFlow(false)
+    val accessibilityConnected: StateFlow<Boolean> = _accessibilityConnected
+
     /** 开启后将临时记录手机上所有 App 弹出的通知（用于定位未知银行/电子钱包包名），默认关闭 */
     private val _captureAllApps = MutableStateFlow(false)
     val captureAllApps: StateFlow<Boolean> = _captureAllApps
@@ -34,6 +37,10 @@ object NotificationDebugStore {
 
     fun setServiceConnected(connected: Boolean) {
         _serviceConnected.value = connected
+    }
+
+    fun setAccessibilityConnected(connected: Boolean) {
+        _accessibilityConnected.value = connected
     }
 
     fun setCaptureAllApps(enabled: Boolean) {

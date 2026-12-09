@@ -1,10 +1,12 @@
 package com.smartledger.app.data.repository
 
 import com.smartledger.app.data.local.BudgetDao
+import com.smartledger.app.data.local.CounterpartyCategoryRuleDao
 import com.smartledger.app.data.local.ExclusionRuleDao
 import com.smartledger.app.data.local.PendingDuplicateDao
 import com.smartledger.app.data.local.TransactionDao
 import com.smartledger.app.data.model.BudgetEntity
+import com.smartledger.app.data.model.CounterpartyCategoryRuleEntity
 import com.smartledger.app.data.model.ExclusionAction
 import com.smartledger.app.data.model.ExclusionMatchType
 import com.smartledger.app.data.model.ExclusionRuleEntity
@@ -56,6 +58,7 @@ class LedgerRepository(
     private val exclusionRuleDao: ExclusionRuleDao,
     private val budgetDao: BudgetDao,
     private val pendingDuplicateDao: PendingDuplicateDao,
+    private val categoryRuleDao: CounterpartyCategoryRuleDao,
     private val onBudgetAlert: (BudgetAlertInfo) -> Unit = {}
 ) {
     fun observeAllTransactions(): Flow<List<TransactionEntity>> = transactionDao.observeAll()
@@ -65,6 +68,8 @@ class LedgerRepository(
     fun observeBudget(yearMonth: String): Flow<BudgetEntity?> = budgetDao.observeBudget(yearMonth)
 
     fun observePendingDuplicates(): Flow<List<PendingDuplicateEntity>> = pendingDuplicateDao.observeAll()
+
+    fun observeCategoryRules(): Flow<List<CounterpartyCategoryRuleEntity>> = categoryRuleDao.observeAll()
 
     suspend fun ingestParsed(
         parsed: ParsedTransaction,
@@ -81,20 +86,26 @@ class LedgerRepository(
             return IngestStatus.DROPPED_BY_RULE
         }
 
+        val customCategory = categoryRuleDao.findByCounterparty(parsed.counterparty.trim())?.category
+        val resolvedCategory = customCategory
+            ?: parsed.category
+            ?: CategoryClassifier.classify(parsed.counterparty, parsed.note)
+        val normalizedParsed = parsed.copy(category = resolvedCategory)
+
         val dedupKey = DedupKeyGenerator.generate(
-            source = parsed.source,
-            amountCents = parsed.amountCents,
-            counterparty = parsed.counterparty,
-            timestampMs = parsed.timestamp
+            source = normalizedParsed.source,
+            amountCents = normalizedParsed.amountCents,
+            counterparty = normalizedParsed.counterparty,
+            timestampMs = normalizedParsed.timestamp
         )
 
         val existingExact = transactionDao.findByDedupKey(dedupKey)
         val existingNear = existingExact ?: transactionDao.findNearDuplicate(
-            amountCents = parsed.amountCents,
-            timestamp = parsed.timestamp,
+            amountCents = normalizedParsed.amountCents,
+            timestamp = normalizedParsed.timestamp,
             windowMs = 180_000L,
-            counterparty = parsed.counterparty,
-            sourceName = parsed.source.name
+            counterparty = normalizedParsed.counterparty,
+            sourceName = normalizedParsed.source.name
         )
 
         if (existingNear != null) {
@@ -103,23 +114,23 @@ class LedgerRepository(
             } else {
                 "3分钟内同金额相近记录（可能是跨渠道重复或连续多笔相同消费）"
             }
-            return enqueuePendingDuplicate(parsed, dedupKey, existingNear, reason)
+            return enqueuePendingDuplicate(normalizedParsed, dedupKey, existingNear, reason)
         }
 
         val isExcluded = matchedRule != null
         val excludedReason = matchedRule?.let { "规则排除：${it.pattern}" }
 
         val entity = TransactionEntity(
-            amountCents = parsed.amountCents,
-            type = parsed.type,
-            source = parsed.source,
-            counterparty = parsed.counterparty,
-            category = parsed.category ?: CategoryClassifier.classify(parsed.counterparty, parsed.note),
-            cardLast4 = parsed.cardLast4,
-            bankName = parsed.bankName,
-            note = parsed.note,
-            rawText = parsed.rawText,
-            timestamp = parsed.timestamp,
+            amountCents = normalizedParsed.amountCents,
+            type = normalizedParsed.type,
+            source = normalizedParsed.source,
+            counterparty = normalizedParsed.counterparty,
+            category = resolvedCategory,
+            cardLast4 = normalizedParsed.cardLast4,
+            bankName = normalizedParsed.bankName,
+            note = normalizedParsed.note,
+            rawText = normalizedParsed.rawText,
+            timestamp = normalizedParsed.timestamp,
             dedupKey = dedupKey,
             isExcluded = isExcluded,
             excludedReason = excludedReason
@@ -129,7 +140,7 @@ class LedgerRepository(
         if (insertedId == -1L) {
             val fallbackExisting = transactionDao.findByDedupKey(dedupKey)
             return enqueuePendingDuplicate(
-                parsed = parsed,
+                parsed = normalizedParsed,
                 dedupKey = dedupKey,
                 existing = fallbackExisting,
                 reason = "与已有记录防重键冲突"
@@ -322,6 +333,35 @@ class LedgerRepository(
 
     suspend fun updateTransactionCategory(entity: TransactionEntity, category: ExpenseCategory) {
         transactionDao.update(entity.copy(category = category))
+    }
+
+    /**
+     * 将指定收款方的全部历史流水批量贴上某一分类标签，并可选保存为后续自动分类规则。
+     */
+    suspend fun applyCategoryToCounterparty(
+        counterparty: String,
+        category: ExpenseCategory,
+        rememberForFuture: Boolean = true
+    ): Int {
+        val cleaned = counterparty.trim()
+        if (cleaned.isEmpty()) return 0
+        val updatedCount = transactionDao.updateCategoryByCounterparty(cleaned, category)
+        if (rememberForFuture) {
+            val existing = categoryRuleDao.findByCounterparty(cleaned)
+            categoryRuleDao.upsert(
+                CounterpartyCategoryRuleEntity(
+                    id = existing?.id ?: 0L,
+                    counterparty = cleaned,
+                    category = category,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+        return updatedCount
+    }
+
+    suspend fun deleteCategoryRule(ruleId: Long) {
+        categoryRuleDao.deleteById(ruleId)
     }
 
     suspend fun deleteTransaction(entity: TransactionEntity) {

@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.smartledger.app.data.model.BudgetEntity
+import com.smartledger.app.data.model.CounterpartyCategoryRuleEntity
 import com.smartledger.app.data.model.ExclusionAction
 import com.smartledger.app.data.model.ExclusionMatchType
 import com.smartledger.app.data.model.ExclusionRuleEntity
@@ -124,6 +125,14 @@ data class MonthlySummary(
     val netExpenseCents: Long get() = expenseCents - incomeCents
 }
 
+data class DailySummary(
+    val date: String,
+    val dayOfMonth: Int,
+    val expenseCents: Long,
+    val incomeCents: Long,
+    val txCount: Int
+)
+
 data class PendingBillPasswordRequest(
     val uri: Uri,
     val displayName: String,
@@ -166,8 +175,10 @@ data class LedgerUiState(
     val sourceStats: List<Pair<String, Long>> = emptyList(),
     val topCounterparties: List<CounterpartyStat> = emptyList(),
     val monthlySummaries: Map<String, MonthlySummary> = emptyMap(),
+    val selectedMonthDailySummaries: List<DailySummary> = emptyList(),
     val allTransactions: List<TransactionEntity> = emptyList(),
     val exclusionRules: List<ExclusionRuleEntity> = emptyList(),
+    val categoryRules: List<CounterpartyCategoryRuleEntity> = emptyList(),
     val pendingDuplicates: List<PendingDuplicateEntity> = emptyList()
 )
 
@@ -204,9 +215,10 @@ class LedgerViewModel(
         repository.observeAllTransactions(),
         repository.observeExclusionRules(),
         currentBudgetFlow,
-        repository.observePendingDuplicates()
-    ) { allTx, rules, budget, pendingDups ->
-        DbSnapshot(allTx, rules, budget, pendingDups)
+        repository.observePendingDuplicates(),
+        repository.observeCategoryRules()
+    ) { allTx, rules, budget, pendingDups, categoryRules ->
+        DbSnapshot(allTx, rules, budget, pendingDups, categoryRules)
     }
 
     val uiState: StateFlow<LedgerUiState> = combine(
@@ -218,6 +230,7 @@ class LedgerViewModel(
         val rules = db.exclusionRules
         val budget = db.budget
         val pendingDups = db.pendingDuplicates
+        val categoryRules = db.categoryRules
 
         // 全量按月聚合（供年历总览与多月统计瞬间使用）
         val monthlyMap = allTx
@@ -289,8 +302,11 @@ class LedgerViewModel(
             .sortedByDescending { it.amountCents }
             .take(10)
 
+        val effectiveYm = scope.effectiveYearMonth()
+        val dailySummaries = buildDailySummariesForMonth(effectiveYm, allTx)
+
         LedgerUiState(
-            yearMonth = scope.effectiveYearMonth(),
+            yearMonth = effectiveYm,
             dateScope = scope,
             periodLabel = scope.periodLabel(),
             periodDayCount = dayCount,
@@ -309,8 +325,10 @@ class LedgerViewModel(
             sourceStats = sourceStats,
             topCounterparties = topCounterparties,
             monthlySummaries = monthlyMap,
+            selectedMonthDailySummaries = dailySummaries,
             allTransactions = allTx,
             exclusionRules = rules,
+            categoryRules = categoryRules,
             pendingDuplicates = pendingDups
         )
     }.stateIn(
@@ -564,6 +582,31 @@ class LedgerViewModel(
     fun updateTransactionCategory(tx: TransactionEntity, category: ExpenseCategory) {
         viewModelScope.launch(Dispatchers.IO) {
             repository.updateTransactionCategory(tx, category)
+        }
+    }
+
+    fun applyCategoryToCounterparty(
+        counterparty: String,
+        category: ExpenseCategory,
+        rememberForFuture: Boolean = true
+    ) {
+        val party = counterparty.trim()
+        if (party.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val updated = repository.applyCategoryToCounterparty(
+                counterparty = party,
+                category = category,
+                rememberForFuture = rememberForFuture
+            )
+            val suffix = if (rememberForFuture) "，并已记住今后自动归类" else ""
+            _toastMessages.tryEmit("已将「$party」全部 $updated 笔记录贴上「${category.displayName}」$suffix")
+        }
+    }
+
+    fun deleteCategoryRule(rule: CounterpartyCategoryRuleEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteCategoryRule(rule.id)
+            _toastMessages.tryEmit("已移除固定分类规则：${rule.counterparty}")
         }
     }
 
@@ -997,8 +1040,44 @@ private data class DbSnapshot(
     val allTransactions: List<TransactionEntity>,
     val exclusionRules: List<ExclusionRuleEntity>,
     val budget: BudgetEntity?,
-    val pendingDuplicates: List<PendingDuplicateEntity>
+    val pendingDuplicates: List<PendingDuplicateEntity>,
+    val categoryRules: List<CounterpartyCategoryRuleEntity>
 )
+
+fun buildDailySummariesForMonth(
+    yearMonth: String,
+    allTransactions: List<TransactionEntity>
+): List<DailySummary> {
+    val parts = yearMonth.split("-")
+    val year = parts.getOrNull(0)?.toIntOrNull() ?: Calendar.getInstance().get(Calendar.YEAR)
+    val month = (parts.getOrNull(1)?.toIntOrNull() ?: 1).coerceIn(1, 12)
+    val cal = Calendar.getInstance().apply {
+        set(Calendar.YEAR, year)
+        set(Calendar.MONTH, month - 1)
+        set(Calendar.DAY_OF_MONTH, 1)
+    }
+    val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+    val (startMs, endMs) = monthRangeMs(yearMonth)
+    val grouped = allTransactions
+        .filter { it.timestamp in startMs until endMs }
+        .groupBy { timestampToDateString(it.timestamp) }
+
+    return (1..maxDay).map { day ->
+        val dateStr = "%04d-%02d-%02d".format(year, month, day)
+        val dayTx = grouped[dateStr].orEmpty()
+        val exp = dayTx.filter { it.type == TransactionType.EXPENSE && !it.isExcluded }
+            .sumOf { it.amountCents }
+        val inc = dayTx.filter { it.type == TransactionType.INCOME && !it.isExcluded }
+            .sumOf { it.amountCents }
+        DailySummary(
+            date = dateStr,
+            dayOfMonth = day,
+            expenseCents = exp,
+            incomeCents = inc,
+            txCount = dayTx.size
+        )
+    }
+}
 
 fun currentYearMonth(): String {
     val cal = Calendar.getInstance()
