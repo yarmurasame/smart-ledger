@@ -56,6 +56,7 @@ interface TransactionDao {
         """
         SELECT * FROM transactions
         WHERE amountCents = :amountCents
+          AND type = :typeName
           AND ABS(timestamp - :timestamp) <= :windowMs
           AND (counterparty = :counterparty OR source = :sourceName)
         ORDER BY ABS(timestamp - :timestamp) ASC
@@ -64,9 +65,30 @@ interface TransactionDao {
     )
     suspend fun findNearDuplicate(
         amountCents: Long,
+        typeName: String,
         timestamp: Long,
         windowMs: Long,
         counterparty: String,
+        sourceName: String
+    ): TransactionEntity?
+
+    @Query(
+        """
+        SELECT * FROM transactions
+        WHERE amountCents = :amountCents
+          AND type = :typeName
+          AND ABS(timestamp - :timestamp) <= :windowMs
+          AND source != :sourceName
+          AND source != 'MANUAL'
+        ORDER BY ABS(timestamp - :timestamp) ASC
+        LIMIT 1
+        """
+    )
+    suspend fun findCrossChannelNearDuplicate(
+        amountCents: Long,
+        typeName: String,
+        timestamp: Long,
+        windowMs: Long,
         sourceName: String
     ): TransactionEntity?
 

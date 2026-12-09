@@ -102,19 +102,35 @@ class LedgerRepository(
         val existingExact = transactionDao.findByDedupKey(dedupKey)
         val existingNear = existingExact ?: transactionDao.findNearDuplicate(
             amountCents = normalizedParsed.amountCents,
+            typeName = normalizedParsed.type.name,
             timestamp = normalizedParsed.timestamp,
             windowMs = 180_000L,
             counterparty = normalizedParsed.counterparty,
             sourceName = normalizedParsed.source.name
         )
+        val existingCrossChannel = if (existingNear == null && normalizedParsed.source != TransactionSource.MANUAL) {
+            transactionDao.findCrossChannelNearDuplicate(
+                amountCents = normalizedParsed.amountCents,
+                typeName = normalizedParsed.type.name,
+                timestamp = normalizedParsed.timestamp,
+                windowMs = 300_000L,
+                sourceName = normalizedParsed.source.name
+            )
+        } else {
+            null
+        }
+        val duplicateTarget = existingNear ?: existingCrossChannel
 
-        if (existingNear != null) {
-            val reason = if (existingExact != null) {
-                "与已有记录完全相同（同分钟同商户同金额）"
-            } else {
-                "3分钟内同金额相近记录（可能是跨渠道重复或连续多笔相同消费）"
+        if (duplicateTarget != null) {
+            val reason = when {
+                existingExact != null ->
+                    "与已有记录完全相同（同分钟同商户同金额）"
+                existingNear != null ->
+                    "3分钟内同金额相近记录（可能是同一渠道重复推送或连续多笔相同消费）"
+                else ->
+                    "跨渠道疑似重复：5分钟内同金额（库内已有「${duplicateTarget.source.displayName}」，本次为「${normalizedParsed.source.displayName}」，常见于支付宝/微信扣银行卡）"
             }
-            return enqueuePendingDuplicate(normalizedParsed, dedupKey, existingNear, reason)
+            return enqueuePendingDuplicate(normalizedParsed, dedupKey, duplicateTarget, reason)
         }
 
         val isExcluded = matchedRule != null

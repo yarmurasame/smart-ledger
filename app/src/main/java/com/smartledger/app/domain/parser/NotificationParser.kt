@@ -45,7 +45,7 @@ object NotificationParser {
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
     )
 
-    private val collapsePrefixRegex = Regex("^\\[\\d+条]\\s*")
+    private val collapsePrefixRegex = Regex("^\\[\\d+条\\]\\s*")
 
     private val refundKeywords = listOf(
         "退还", "退款", "退回", "原路退回", "退货", "退费", "退票", "返还", "返现",
@@ -97,7 +97,7 @@ object NotificationParser {
 
     private val currencyPatterns: List<Pair<CurrencyCode, Regex>> = listOf(
         CurrencyCode.MYR to Regex("(?:MYR|RM)\\s*$numExpr", RegexOption.IGNORE_CASE),
-        CurrencyCode.MYR to Regex("$numExpr\\s*(?:马来西亚林吉特|林吉特|马币|MYR|RM)\\b?", RegexOption.IGNORE_CASE),
+        CurrencyCode.MYR to Regex("$numExpr\\s*(?:马来西亚林吉特|林吉特|马币|(?:MYR|RM)\\b)", RegexOption.IGNORE_CASE),
         CurrencyCode.USD to Regex("(?:USD|US\\$|美元)\\s*$numExpr", RegexOption.IGNORE_CASE),
         CurrencyCode.USD to Regex("$numExpr\\s*(?:美元|美金|USD)", RegexOption.IGNORE_CASE),
         CurrencyCode.JPY to Regex("(?:JPY|日元)\\s*$numExpr", RegexOption.IGNORE_CASE),
@@ -365,6 +365,15 @@ object NotificationParser {
     ): NotificationParseResult {
         val isIncome = bocIncomeKeywords.any { bodyWithoutBalance.contains(it, ignoreCase = true) }
         val isExpense = bocExpenseKeywords.any { bodyWithoutBalance.contains(it, ignoreCase = true) }
+        val isPrivacyFoldedAlert = !isIncome && !isExpense && (
+            fullText.contains("动账提醒") || fullText.contains("动账通知") || fullText.contains("交易提醒")
+            )
+        if (isPrivacyFoldedAlert) {
+            return NotificationParseResult(
+                null,
+                "中国银行通知已隐私折叠（原文不含金额，请检查中行消息设置或手机通知详情设置）"
+            )
+        }
         if (!isIncome && !isExpense) {
             return NotificationParseResult(null, "中国银行非动账通知")
         }

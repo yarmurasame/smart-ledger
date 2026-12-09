@@ -1,5 +1,6 @@
 package com.smartledger.app
 
+import com.smartledger.app.data.model.CounterpartyCategoryRuleEntity
 import com.smartledger.app.data.model.ExclusionAction
 import com.smartledger.app.data.model.ExclusionMatchType
 import com.smartledger.app.data.model.ExclusionRuleEntity
@@ -9,6 +10,7 @@ import com.smartledger.app.data.model.TransactionSource
 import com.smartledger.app.data.model.TransactionType
 import com.smartledger.app.ui.FilterState
 import com.smartledger.app.ui.SourceFilter
+import com.smartledger.app.ui.buildCounterpartySuggestions
 import com.smartledger.app.ui.buildDailySummariesForMonth
 import com.smartledger.app.ui.manualDateToTimestampMs
 import com.smartledger.app.ui.manualYearMonthToTimestampMs
@@ -720,5 +722,78 @@ class ParserAndExclusionTest {
         assertEquals(0L, day12.expenseCents)
         assertEquals(50000L, day12.incomeCents)
         assertEquals(1, day12.txCount)
+    }
+
+    @Test
+    fun parseRealAlipayPromoNotificationAndBocFoldedAlert() {
+        // 真实支付宝交易提醒（末尾带“点击领1元话费券”，必须精准抓出 49.50 元而非 1 元）
+        val alipayReal = NotificationParser.parse(
+            packageName = NotificationParser.ALIPAY_PACKAGE,
+            title = "交易提醒",
+            content = "你有一笔49.50元的支出，点击领1元话费券。"
+        )
+        assertNotNull(alipayReal)
+        assertEquals(TransactionSource.ALIPAY_NOTIFICATION, alipayReal!!.source)
+        assertEquals(TransactionType.EXPENSE, alipayReal.type)
+        assertEquals(4950L, alipayReal.amountCents)
+
+        // 真实中国银行隐私折叠通知：不崩溃并给出明确诊断原因
+        val bocFolded = NotificationParser.parseWithReason(
+            packageName = NotificationParser.BOC_PACKAGE,
+            title = "您有1条消息",
+            content = "借记卡动账提醒"
+        )
+        assertNull(bocFolded.transaction)
+        assertTrue(bocFolded.reason.contains("隐私折叠"))
+
+        // 更新源安全 HTTPS 校验
+        assertTrue(AppUpdateManager.isSafeHttpsUrl("https://api.github.com/repos/yarmurasame/smart-ledger/releases/latest"))
+        assertFalse(AppUpdateManager.isSafeHttpsUrl("http://192.168.1.10:8080/smart-ledger.apk"))
+        assertFalse(AppUpdateManager.isSafeHttpsUrl("file:///sdcard/evil.apk"))
+    }
+
+    @Test
+    fun buildCounterpartySuggestionsMatchesHistoryAndPreferredCategory() {
+        val txs = listOf(
+            TransactionEntity(
+                id = 1, amountCents = 1800, source = TransactionSource.WECHAT_NOTIFICATION,
+                counterparty = "瑞幸咖啡", category = ExpenseCategory.DINING, timestamp = 1000L, dedupKey = "s1"
+            ),
+            TransactionEntity(
+                id = 2, amountCents = 2100, source = TransactionSource.WECHAT_NOTIFICATION,
+                counterparty = "瑞幸咖啡", category = ExpenseCategory.DINING, timestamp = 2000L, dedupKey = "s2"
+            ),
+            TransactionEntity(
+                id = 3, amountCents = 1500, source = TransactionSource.ALIPAY_NOTIFICATION,
+                counterparty = "瑞幸咖啡", category = ExpenseCategory.OTHER, timestamp = 3000L, dedupKey = "s3"
+            ),
+            TransactionEntity(
+                id = 4, amountCents = 4950, source = TransactionSource.ALIPAY_NOTIFICATION,
+                counterparty = "哔哩哔哩会员购", category = ExpenseCategory.SHOPPING, timestamp = 4000L, dedupKey = "s4"
+            ),
+            TransactionEntity(
+                id = 5, amountCents = 1000, source = TransactionSource.MANUAL,
+                counterparty = "手动记账", category = ExpenseCategory.OTHER, timestamp = 5000L, dedupKey = "s5"
+            )
+        )
+        val rules = listOf(
+            CounterpartyCategoryRuleEntity(
+                id = 1, counterparty = "哔哩哔哩会员购", category = ExpenseCategory.ENTERTAINMENT, updatedAt = 6000L
+            )
+        )
+
+        // 空查询按历史频次优先，且排除占位名“手动记账”
+        val top = buildCounterpartySuggestions(txs, rules, query = "")
+        assertEquals(listOf("瑞幸咖啡", "哔哩哔哩会员购"), top.map { it.name })
+        // 瑞幸咖啡历史 2 次餐饮 > 1 次其他 -> 自动推荐餐饮美食
+        assertEquals(ExpenseCategory.DINING, top[0].suggestedCategory)
+        assertEquals(3, top[0].txCount)
+        // 哔哩哔哩会员购有固定规则 -> 优先使用固定规则分类（娱乐休闲）
+        assertEquals(ExpenseCategory.ENTERTAINMENT, top[1].suggestedCategory)
+
+        // 输入关键词模糊匹配
+        val matched = buildCounterpartySuggestions(txs, rules, query = "瑞幸")
+        assertEquals(1, matched.size)
+        assertEquals("瑞幸咖啡", matched[0].name)
     }
 }

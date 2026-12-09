@@ -1,6 +1,6 @@
 {
-  "versionCode": 10,
-  "versionName": "1.4.1",
-  "apkUrl": "https://github.com/yarmurasame/smart-ledger/releases/download/v1.4.1/smart-ledger-v1.4.1-debug.apk",
-  "releaseNotes": "1. 修复无障碍服务在 vivo OriginOS 等机型上提示「此服务出现故障 / 无法运行」的问题（主线程安全拍快照 + 全链路异常隔离 + 显式限定仅监控微信/支付宝/TNG/中国银行包名）\n2. 同步加固通知监听服务的协程异常防护，避免单条异常通知影响后台服务稳定性\n3. 新增设置页「后台保活 / 无后台限制」快捷入口：支持一键申请忽略电池优化与直达系统应用信息页配置允许后台高耗电/自启动\n4. 无障碍服务连接后会在「通知监听实时诊断」写入运行状态，便于即时确认服务存活"
+  "versionCode": 11,
+  "versionName": "1.4.2",
+  "apkUrl": "https://github.com/yarmurasame/smart-ledger/releases/download/v1.4.2/smart-ledger-v1.4.2-debug.apk",
+  "releaseNotes": "1. 彻底修复 Android 手机上 NotificationParser 报 NoClassDefFoundError 的致命正则兼容问题（修复马币正则 \\b? 导致支付宝/微信/中行通知与无障碍读屏全部失效的根因）\n2. 升级跨渠道防重：支付宝/微信使用中国银行或农行卡扣款时，5 分钟内同金额同类型自动进入「疑似重复待确认」队列，避免双记且不误删\n3. 手动记账新增「收款对象」历史商户自动联想匹配，点击或输入完整商户名自动带出该商户的历史常用/固定分类\n4. 第一阶段基础安全加固：禁用系统明文备份导库（allowBackup=false）、禁用明文 HTTP 流量、强制 HTTPS 更新与下载 APK 包名一致性校验"
 }

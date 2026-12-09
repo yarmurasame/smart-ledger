@@ -1,11 +1,10 @@
 ﻿param(
-    [Parameter(Mandatory = $true)][string]$Version,
-    [Parameter(Mandatory = $true)][string]$CommitMessage,
+    [string]$Version = "",
+    [string]$CommitMessage = "",
     [string]$Repo = "yarmurasame/smart-ledger"
 )
 
 $ErrorActionPreference = "Stop"
-$Version = $Version.TrimStart('v', 'V')
 $gitDir = "C:\Users\31674\AppData\Local\Microsoft\WinGet\Packages\Git.MinGit_Microsoft.Winget.Source_8wekyb3d8bbwe\cmd"
 $env:PATH = "$gitDir;$env:PATH"
 $git = Join-Path $gitDir "git.exe"
@@ -16,6 +15,16 @@ Set-Location $projectRoot
 
 $versionJsonPath = Join-Path $projectRoot "release\version.json"
 $meta = Get-Content $versionJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $Version = [string]$meta.versionName
+}
+$Version = $Version.TrimStart('v', 'V')
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    throw "Version is empty in release\version.json"
+}
+if ([string]::IsNullOrWhiteSpace($CommitMessage)) {
+    $CommitMessage = "release: publish v$Version"
+}
 $notes = [string]$meta.releaseNotes
 if ([string]::IsNullOrWhiteSpace($notes)) {
     $notes = "星记账 v$Version 更新"
@@ -26,7 +35,7 @@ if (-not (Test-Path $apkPath)) {
     throw "APK not found: $apkPath"
 }
 
-& $git add app/src app/build.gradle.kts release/version.json scripts
+& $git add app/src app/build.gradle.kts release/version.json scripts README.md
 & $git diff --cached --quiet
 if ($LASTEXITCODE -ne 0) {
     & $git commit -m $CommitMessage

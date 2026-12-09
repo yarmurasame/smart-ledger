@@ -71,6 +71,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.smartledger.app.data.model.CounterpartyCategoryRuleEntity
 import com.smartledger.app.data.model.ExclusionRuleEntity
 import com.smartledger.app.data.model.ExpenseCategory
 import com.smartledger.app.data.model.PendingDuplicateEntity
@@ -86,6 +87,7 @@ import com.smartledger.app.ui.LedgerUiState
 import com.smartledger.app.ui.MonthlySummary
 import com.smartledger.app.ui.SourceFilter
 import com.smartledger.app.ui.TypeFilter
+import com.smartledger.app.ui.buildCounterpartySuggestions
 import com.smartledger.app.ui.components.LedgerDateRangeDialog
 import com.smartledger.app.ui.components.LedgerSingleDatePickerDialog
 import com.smartledger.app.ui.currentDateString
@@ -662,6 +664,8 @@ fun TransactionsScreen(
             exchangeRates = exchangeRates,
             initialDate = initialDate,
             initialYearMonth = initialYearMonth,
+            historyTransactions = state.allTransactions,
+            categoryRules = state.categoryRules,
             onDismiss = { showAddDialog = false },
             onConfirm = { amount, currency, party, cat, type, note, timestamp ->
                 onAddManual(amount, currency, party, cat, type, note, timestamp)
@@ -1576,6 +1580,8 @@ private fun AddManualTransactionDialog(
     exchangeRates: ExchangeRatesSnapshot,
     initialDate: String,
     initialYearMonth: String,
+    historyTransactions: List<TransactionEntity>,
+    categoryRules: List<CounterpartyCategoryRuleEntity>,
     onDismiss: () -> Unit,
     onConfirm: (Double, CurrencyCode, String, ExpenseCategory, TransactionType, String, Long) -> Unit
 ) {
@@ -1584,11 +1590,22 @@ private fun AddManualTransactionDialog(
     var counterparty by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var category by remember { mutableStateOf(ExpenseCategory.DINING) }
+    var categoryManuallyPicked by remember { mutableStateOf(false) }
+    var autoMatchedHint by remember { mutableStateOf<String?>(null) }
     var type by remember { mutableStateOf(TransactionType.EXPENSE) }
     var timePrecision by remember { mutableStateOf(ManualTimePrecision.DAY) }
     var selectedDate by remember { mutableStateOf(initialDate) }
     var selectedYearMonth by remember { mutableStateOf(initialYearMonth) }
     var showDatePicker by remember { mutableStateOf(false) }
+
+    val counterpartySuggestions = remember(counterparty, historyTransactions, categoryRules) {
+        buildCounterpartySuggestions(
+            transactions = historyTransactions,
+            categoryRules = categoryRules,
+            query = counterparty,
+            limit = 6
+        )
+    }
 
     val parsedAmount = amountText.trim().replace(",", "").toDoubleOrNull()
     val previewCnyCents = parsedAmount?.takeIf { it > 0.0 }?.let {
@@ -1790,11 +1807,66 @@ private fun AddManualTransactionDialog(
                 }
                 OutlinedTextField(
                     value = counterparty,
-                    onValueChange = { counterparty = it },
+                    onValueChange = { input ->
+                        counterparty = input
+                        val exact = buildCounterpartySuggestions(
+                            transactions = historyTransactions,
+                            categoryRules = categoryRules,
+                            query = input,
+                            limit = 1
+                        ).firstOrNull { it.name.equals(input.trim(), ignoreCase = true) }
+                        if (exact != null && !categoryManuallyPicked) {
+                            category = exact.suggestedCategory
+                            autoMatchedHint = "已匹配历史商户「${exact.name}」，自动选定分类：${exact.suggestedCategory.displayName}"
+                        } else if (exact == null) {
+                            autoMatchedHint = null
+                        }
+                    },
                     label = { Text("收款对象 / 商户") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (autoMatchedHint != null) {
+                    Text(
+                        text = autoMatchedHint!!,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                if (counterpartySuggestions.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = if (counterparty.isBlank()) "历史常用商户（点击自动填入并匹配分类）" else "匹配的历史商户",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            counterpartySuggestions.forEach { item ->
+                                val countSuffix = if (item.txCount > 0) " (${item.txCount}笔)" else ""
+                                AssistChip(
+                                    onClick = {
+                                        counterparty = item.name
+                                        category = item.suggestedCategory
+                                        categoryManuallyPicked = false
+                                        autoMatchedHint = "已选择历史商户「${item.name}」· 自动分类：${item.suggestedCategory.displayName}"
+                                    },
+                                    label = {
+                                        Text(
+                                            text = "${item.name} · ${item.suggestedCategory.displayName}$countSuffix",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = note,
                     onValueChange = { note = it },
@@ -1809,7 +1881,10 @@ private fun AddManualTransactionDialog(
                     ExpenseCategory.entries.forEach { cat ->
                         FilterChip(
                             selected = category == cat,
-                            onClick = { category = cat },
+                            onClick = {
+                                category = cat
+                                categoryManuallyPicked = true
+                            },
                             label = { Text(cat.displayName) }
                         )
                     }

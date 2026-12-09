@@ -1328,3 +1328,106 @@ private fun monthRangeMs(yearMonth: String): Pair<Long, Long> {
     cal.add(Calendar.MONTH, 1)
     return start to cal.timeInMillis
 }
+
+data class CounterpartySuggestion(
+    val name: String,
+    val suggestedCategory: ExpenseCategory,
+    val txCount: Int,
+    val lastTimestamp: Long
+)
+
+/**
+ * 为手动记账的「收款对象」生成历史商户匹配建议：
+ * - 汇总历史流水与收款方固定分类规则；
+ * - 优先命中固定分类规则，其次选用该商户历史出现最多的分类（平票取最新）；
+ * - 输入关键词时按「完全匹配 -> 前缀匹配 -> 包含匹配 -> 历史频次 -> 最近时间」排序。
+ */
+fun buildCounterpartySuggestions(
+    transactions: List<TransactionEntity>,
+    categoryRules: List<CounterpartyCategoryRuleEntity>,
+    query: String,
+    limit: Int = 6
+): List<CounterpartySuggestion> {
+    val ruleByKey = categoryRules
+        .filter { it.counterparty.isNotBlank() }
+        .associateBy { it.counterparty.trim().lowercase(Locale.getDefault()) }
+
+    data class Acc(
+        var displayName: String,
+        var txCount: Int,
+        var lastTimestamp: Long,
+        val categoryCounts: MutableMap<ExpenseCategory, Int>,
+        var latestCategory: ExpenseCategory
+    )
+
+    val accMap = LinkedHashMap<String, Acc>()
+    for (tx in transactions) {
+        val trimmed = tx.counterparty.trim()
+        if (trimmed.isEmpty() || trimmed == "手动记账") continue
+        val key = trimmed.lowercase(Locale.getDefault())
+        val current = accMap[key]
+        if (current == null) {
+            accMap[key] = Acc(
+                displayName = trimmed,
+                txCount = 1,
+                lastTimestamp = tx.timestamp,
+                categoryCounts = mutableMapOf(tx.category to 1),
+                latestCategory = tx.category
+            )
+        } else {
+            current.txCount += 1
+            current.categoryCounts[tx.category] = (current.categoryCounts[tx.category] ?: 0) + 1
+            if (tx.timestamp >= current.lastTimestamp) {
+                current.lastTimestamp = tx.timestamp
+                current.latestCategory = tx.category
+                current.displayName = trimmed
+            }
+        }
+    }
+
+    for ((key, rule) in ruleByKey) {
+        if (key !in accMap) {
+            accMap[key] = Acc(
+                displayName = rule.counterparty.trim(),
+                txCount = 0,
+                lastTimestamp = rule.updatedAt,
+                categoryCounts = mutableMapOf(rule.category to 1),
+                latestCategory = rule.category
+            )
+        }
+    }
+
+    val q = query.trim().lowercase(Locale.getDefault())
+    val allSuggestions = accMap.mapNotNull { (key, acc) ->
+        if (q.isNotEmpty() && !key.contains(q)) return@mapNotNull null
+        val ruleCat = ruleByKey[key]?.category
+        val topHistCat = acc.categoryCounts.entries
+            .sortedWith(
+                compareByDescending<Map.Entry<ExpenseCategory, Int>> { it.value }
+                    .thenByDescending { if (it.key == acc.latestCategory) 1 else 0 }
+            )
+            .firstOrNull()?.key ?: acc.latestCategory
+        CounterpartySuggestion(
+            name = acc.displayName,
+            suggestedCategory = ruleCat ?: topHistCat,
+            txCount = acc.txCount,
+            lastTimestamp = acc.lastTimestamp
+        )
+    }
+
+    return allSuggestions
+        .sortedWith(
+            compareBy<CounterpartySuggestion> { item ->
+                val lower = item.name.lowercase(Locale.getDefault())
+                when {
+                    q.isEmpty() -> 0
+                    lower == q -> 0
+                    lower.startsWith(q) -> 1
+                    else -> 2
+                }
+            }
+                .thenByDescending { it.txCount }
+                .thenByDescending { it.lastTimestamp }
+        )
+        .take(limit)
+}

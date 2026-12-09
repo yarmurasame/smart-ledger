@@ -2,6 +2,7 @@ package com.smartledger.app.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -11,6 +12,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 
 data class RemoteUpdateInfo(
@@ -79,6 +81,15 @@ object AppUpdateManager {
         return "https://$trimmed"
     }
 
+    internal fun isSafeHttpsUrl(rawUrl: String): Boolean {
+        val trimmed = rawUrl.trim()
+        if (!trimmed.startsWith("https://", ignoreCase = true)) return false
+        return runCatching {
+            val uri = URI(trimmed)
+            uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()
+        }.getOrDefault(false)
+    }
+
     fun checkForUpdate(
         source: String,
         currentVersionName: String = BuildConfig.VERSION_NAME,
@@ -87,6 +98,9 @@ object AppUpdateManager {
         val urlStr = normalizeSourceUrl(source)
         if (urlStr.isBlank()) {
             return UpdateCheckResult.NotConfigured("尚未配置更新源，请在设置中填写 GitHub 仓库（如 owner/repo）或 version.json 地址")
+        }
+        if (!isSafeHttpsUrl(urlStr)) {
+            return UpdateCheckResult.Error("安全拦截：更新源仅支持 HTTPS 加密地址，已拒绝不安全的明文链接")
         }
 
         return try {
@@ -99,6 +113,10 @@ object AppUpdateManager {
                 setRequestProperty("User-Agent", "SmartLedger-Android/${currentVersionName}")
             }
             val code = conn.responseCode
+            if (!conn.url.protocol.equals("https", ignoreCase = true)) {
+                conn.disconnect()
+                return UpdateCheckResult.Error("安全拦截：更新请求被重定向到非 HTTPS 地址")
+            }
             if (code !in 200..299) {
                 conn.disconnect()
                 return UpdateCheckResult.Error("检测失败（HTTP $code），请检查更新源地址或网络连接")
@@ -108,6 +126,9 @@ object AppUpdateManager {
 
             val info = parseUpdateInfo(body)
                 ?: return UpdateCheckResult.Error("更新清单格式无效或未找到可下载的 APK 链接")
+            if (!isSafeHttpsUrl(info.apkUrl)) {
+                return UpdateCheckResult.Error("安全拦截：安装包下载地址不是 HTTPS 加密链接，已阻止下载")
+            }
 
             if (isNewerVersion(info.versionName, info.versionCode, currentVersionName, currentVersionCode)) {
                 UpdateCheckResult.UpdateAvailable(info)
@@ -205,6 +226,9 @@ object AppUpdateManager {
         versionName: String,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ): File {
+        if (!isSafeHttpsUrl(apkUrl)) {
+            throw SecurityException("安全拦截：仅允许通过 HTTPS 下载安装包")
+        }
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
         // 清理旧版本缓存 APK
         dir.listFiles()?.forEach { old -> if (old.extension == "apk") old.delete() }
@@ -223,6 +247,9 @@ object AppUpdateManager {
                 setRequestProperty("User-Agent", "SmartLedger-Android/${BuildConfig.VERSION_NAME}")
             }
             val code = conn.responseCode
+            if (!conn.url.protocol.equals("https", ignoreCase = true)) {
+                throw SecurityException("安全拦截：安装包下载被重定向到非 HTTPS 地址")
+            }
             if (code !in 200..299) {
                 throw IllegalStateException("下载失败（HTTP $code）")
             }
@@ -244,6 +271,20 @@ object AppUpdateManager {
             if (tempFile.length() < 100_000L) {
                 tempFile.delete()
                 throw IllegalStateException("下载的文件过小，可能不是有效的 APK 安装包")
+            }
+            // 安全校验：确认下载的 APK 包名与当前应用完全一致，防止恶意包替换
+            val archiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageArchiveInfo(
+                    tempFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(0L)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageArchiveInfo(tempFile.absolutePath, 0)
+            }
+            if (archiveInfo == null || archiveInfo.packageName != context.packageName) {
+                tempFile.delete()
+                throw SecurityException("安全校验失败：下载的安装包包名不匹配，已自动删除")
             }
             if (targetFile.exists()) targetFile.delete()
             if (!tempFile.renameTo(targetFile)) {
