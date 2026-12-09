@@ -15,8 +15,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -27,6 +30,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -78,6 +82,7 @@ fun RulesAndSettingsScreen(
     onToggleExclusionRule: (ExclusionRuleEntity) -> Unit,
     onDeleteExclusionRule: (ExclusionRuleEntity) -> Unit,
     onSimulateCapture: (String) -> Unit,
+    onDeleteAllTransactions: () -> Unit,
     onSaveUpdateSettings: (String, Boolean) -> Unit,
     onCheckUpdateNow: () -> Unit
 ) {
@@ -87,6 +92,7 @@ fun RulesAndSettingsScreen(
     var action by remember { mutableStateOf(ExclusionAction.MARK_EXCLUDED) }
     var updateSourceInput by remember(updateState.updateSource) { mutableStateOf(updateState.updateSource) }
     var autoCheckInput by remember(updateState.autoCheckEnabled) { mutableStateOf(updateState.autoCheckEnabled) }
+    var showClearAllDialog by remember { mutableStateOf(false) }
 
     // 短信扫描历史范围状态
     var smsPreset by remember { mutableStateOf(SmsScanPreset.DAYS_90) }
@@ -577,6 +583,43 @@ fun RulesAndSettingsScreen(
             }
         }
 
+        // 4.5 账单数据管理与一键清空
+        item {
+            Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "账单数据管理",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "当前本地共有 ${state.allTransactions.size} 条记账流水" +
+                            if (state.pendingDuplicates.isNotEmpty()) "，${state.pendingDuplicates.size} 条待确认重复项。" else "。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = { showClearAllDialog = true },
+                        enabled = state.allTransactions.isNotEmpty() || state.pendingDuplicates.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.DeleteSweep, contentDescription = null)
+                        Spacer(modifier = Modifier.height(0.dp))
+                        Text("  一键删除全部记账记录")
+                    }
+                    Text(
+                        text = "清空流水不会删除你的屏蔽规则、汇率参数与月度预算设置。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
         // 5. 应用版本与自动更新
         item {
             Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
@@ -679,6 +722,43 @@ fun RulesAndSettingsScreen(
             onConfirm = { picked ->
                 smsCustomEnd = picked
                 pickingSmsEnd = false
+            }
+        )
+    }
+
+    if (showClearAllDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearAllDialog = false },
+            title = { Text("一键清空全部记账记录？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "将永久删除全部 ${state.allTransactions.size} 条记账流水" +
+                            if (state.pendingDuplicates.isNotEmpty()) "及 ${state.pendingDuplicates.size} 条待确认重复记录，删除后无法恢复。" else "，删除后无法恢复。"
+                    )
+                    Text(
+                        text = "你的屏蔽规则、月度预算、汇率与更新源设置将被保留。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteAllTransactions()
+                        showClearAllDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("确认清空全部")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearAllDialog = false }) { Text("取消") }
             }
         )
     }

@@ -27,15 +27,20 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -107,6 +112,8 @@ fun TransactionsScreen(
     onUnblockCounterpartyRule: (TransactionEntity) -> Unit,
     onUpdateCategory: (TransactionEntity, ExpenseCategory) -> Unit,
     onDelete: (TransactionEntity) -> Unit,
+    onDeleteBatch: (Set<Long>) -> Unit,
+    onDeleteAll: () -> Unit,
     onApprovePendingDuplicate: (PendingDuplicateEntity) -> Unit,
     onDismissPendingDuplicate: (PendingDuplicateEntity) -> Unit,
     onApproveAllPendingDuplicates: () -> Unit,
@@ -119,9 +126,22 @@ fun TransactionsScreen(
     var showPendingDuplicatesDialog by remember { mutableStateOf(false) }
     var selectedTxId by remember { mutableStateOf<Long?>(null) }
 
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf(emptySet<Long>()) }
+    var txPendingSingleDelete by remember { mutableStateOf<TransactionEntity?>(null) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+    var showDeleteAllConfirm by remember { mutableStateOf(false) }
+
     val selectedTx = remember(selectedTxId, state.allTransactions) {
         selectedTxId?.let { id -> state.allTransactions.firstOrNull { it.id == id } }
     }
+    val visibleIds = remember(state.filteredTransactions) {
+        state.filteredTransactions.map { it.id }.toSet()
+    }
+    val effectiveSelectedIds = remember(selectedIds, visibleIds) {
+        selectedIds.intersect(visibleIds)
+    }
+    val hasAnyRecord = state.allTransactions.isNotEmpty() || state.pendingDuplicates.isNotEmpty()
 
     val hasActiveFilters = state.filter.searchQuery.isNotBlank() ||
         state.filter.typeFilter != TypeFilter.ALL ||
@@ -327,6 +347,113 @@ fun TransactionsScreen(
                 }
             }
 
+            // 记录管理与批量删除工具栏
+            if (hasAnyRecord) {
+                item {
+                    if (!selectionMode) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "当前列表 ${state.filteredTransactions.size} 笔（全部 ${state.allTransactions.size} 笔）",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (state.filteredTransactions.isNotEmpty()) {
+                                    TextButton(
+                                        onClick = {
+                                            selectionMode = true
+                                            selectedIds = emptySet()
+                                        }
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Checklist,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("批量删除")
+                                    }
+                                }
+                                TextButton(onClick = { showDeleteAllConfirm = true }) {
+                                    Icon(
+                                        Icons.Default.DeleteSweep,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("清空全部", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                    } else {
+                        val allVisibleSelected = visibleIds.isNotEmpty() && effectiveSelectedIds.size == visibleIds.size
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f))
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "已选择 ${effectiveSelectedIds.size} / ${visibleIds.size} 笔记录",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            selectionMode = false
+                                            selectedIds = emptySet()
+                                        }
+                                    ) {
+                                        Text("退出管理")
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            selectedIds = if (allVisibleSelected) emptySet() else visibleIds
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(if (allVisibleSelected) "取消全选" else "全选当前列表")
+                                    }
+                                    Button(
+                                        onClick = { showBatchDeleteConfirm = true },
+                                        enabled = effectiveSelectedIds.isNotEmpty(),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.error,
+                                            contentColor = MaterialTheme.colorScheme.onError
+                                        ),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("删除所选 (${effectiveSelectedIds.size})")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if (state.filteredTransactions.isEmpty()) {
                 item {
                     Card(
@@ -353,9 +480,19 @@ fun TransactionsScreen(
                 }
             } else {
                 items(state.filteredTransactions, key = { it.id }) { tx ->
+                    val checked = tx.id in effectiveSelectedIds
                     TransactionRowCard(
                         tx = tx,
-                        onClick = { selectedTxId = tx.id }
+                        selectionMode = selectionMode,
+                        selected = checked,
+                        onClick = {
+                            if (selectionMode) {
+                                selectedIds = if (checked) selectedIds - tx.id else selectedIds + tx.id
+                            } else {
+                                selectedTxId = tx.id
+                            }
+                        },
+                        onQuickDelete = { txPendingSingleDelete = tx }
                     )
                 }
             }
@@ -456,8 +593,101 @@ fun TransactionsScreen(
                 onUpdateCategory(tx, newCat)
             },
             onDelete = {
-                onDelete(tx)
                 selectedTxId = null
+                txPendingSingleDelete = tx
+            }
+        )
+    }
+
+    // 单条删除二次确认
+    txPendingSingleDelete?.let { tx ->
+        val timeFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA) }
+        AlertDialog(
+            onDismissRequest = { txPendingSingleDelete = null },
+            title = { Text("确认删除这条记录？") },
+            text = {
+                Text(
+                    "将永久删除「${tx.counterparty}」¥${AmountParser.formatCents(tx.amountCents)}（${timeFmt.format(Date(tx.timestamp))}），删除后无法恢复。"
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDelete(tx)
+                        txPendingSingleDelete = null
+                    }
+                ) {
+                    Text("确认删除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { txPendingSingleDelete = null }) { Text("取消") }
+            }
+        )
+    }
+
+    // 批量删除二次确认
+    if (showBatchDeleteConfirm && effectiveSelectedIds.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteConfirm = false },
+            title = { Text("确认批量删除？") },
+            text = {
+                Text("确定要永久删除已选中的 ${effectiveSelectedIds.size} 条记账记录吗？此操作不可撤销。")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteBatch(effectiveSelectedIds)
+                        selectedIds = emptySet()
+                        selectionMode = false
+                        showBatchDeleteConfirm = false
+                    }
+                ) {
+                    Text("删除 ${effectiveSelectedIds.size} 条", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchDeleteConfirm = false }) { Text("取消") }
+            }
+        )
+    }
+
+    // 一键删除全部二次确认
+    if (showDeleteAllConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteAllConfirm = false },
+            title = { Text("一键清空全部记账记录？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "此操作将永久删除本地全部 ${state.allTransactions.size} 条记账流水" +
+                            if (state.pendingDuplicates.isNotEmpty()) "以及 ${state.pendingDuplicates.size} 条待确认重复记录。" else "。"
+                    )
+                    Text(
+                        text = "提示：你的屏蔽规则、月度预算、汇率与更新源设置会被保留，不会被删除。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteAll()
+                        selectedIds = emptySet()
+                        selectionMode = false
+                        showDeleteAllConfirm = false
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("确认清空全部")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteAllConfirm = false }) { Text("取消") }
             }
         )
     }
@@ -813,7 +1043,10 @@ private fun formatCompactCents(cents: Long): String {
 @Composable
 private fun TransactionRowCard(
     tx: TransactionEntity,
-    onClick: () -> Unit
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    onClick: () -> Unit,
+    onQuickDelete: () -> Unit = {}
 ) {
     val timeFmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.CHINA) }
     Card(
@@ -821,14 +1054,25 @@ private fun TransactionRowCard(
             .fillMaxWidth()
             .alpha(if (tx.isExcluded) 0.58f else 1f)
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(14.dp)
+        shape = RoundedCornerShape(14.dp),
+        border = if (selectionMode && selected) {
+            BorderStroke(1.5.dp, MaterialTheme.colorScheme.error)
+        } else null
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(horizontal = 12.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (selectionMode) {
+                Checkbox(
+                    checked = selected,
+                    onCheckedChange = { onClick() }
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+            }
+
             Box(
                 modifier = Modifier
                     .size(40.dp)
@@ -889,7 +1133,7 @@ private fun TransactionRowCard(
                 }
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
 
             val sign = if (tx.type == TransactionType.INCOME) "+" else "-"
             Text(
@@ -899,6 +1143,20 @@ private fun TransactionRowCard(
                 color = if (tx.type == TransactionType.INCOME) Color(0xFF4CAF50) else MaterialTheme.colorScheme.onSurface,
                 textDecoration = if (tx.isExcluded) TextDecoration.LineThrough else TextDecoration.None
             )
+
+            if (!selectionMode) {
+                IconButton(
+                    onClick = onQuickDelete,
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = "删除记录",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
         }
     }
 }

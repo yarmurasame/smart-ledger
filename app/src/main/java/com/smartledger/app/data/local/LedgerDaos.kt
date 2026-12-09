@@ -91,6 +91,12 @@ interface TransactionDao {
 
     @Query("DELETE FROM transactions WHERE source = :sourceName")
     suspend fun deleteBySource(sourceName: String): Int
+
+    @Query("DELETE FROM transactions WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>): Int
+
+    @Query("DELETE FROM transactions")
+    suspend fun deleteAll(): Int
 }
 
 @Dao

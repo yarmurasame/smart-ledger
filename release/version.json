@@ -1,6 +1,6 @@
 {
-  "versionCode": 5,
-  "versionName": "1.3.0",
-  "apkUrl": "https://github.com/yarmurasame/smart-ledger/releases/download/v1.3.0/smart-ledger-v1.3.0-debug.apk",
-  "releaseNotes": "1. 短信扫描支持自选历史范围（近30天/90天/180天/1年/全部历史/自定义起止日期）\n2. 退还/退款/退回类记录不再计入支出（覆盖账单导入、农行短信与微信/支付宝通知）\n3. 流水详情中已屏蔽的收款对象自动显示「取消屏蔽」，一键移除规则并恢复计入统计\n4. 流水与统计全面支持精确到单日及自定义日期范围筛选（含快捷预设与日均支出）\n5. 疑似重复账单不再直接删除，改为进入「待确认重复」列表由你对比决定保留或忽略"
+  "versionCode": 6,
+  "versionName": "1.3.1",
+  "apkUrl": "https://github.com/yarmurasame/smart-ledger/releases/download/v1.3.1/smart-ledger-v1.3.1-debug.apk",
+  "releaseNotes": "1. 流水列表新增单条快捷删除按钮与二次确认，防误删更省心\n2. 新增「批量删除」多选模式，支持勾选或全选当前筛选列表一键批量删除\n3. 流水页顶部与设置页「账单数据管理」均新增「一键删除全部记账记录」功能（保留屏蔽规则、预算与汇率设置）"
 }

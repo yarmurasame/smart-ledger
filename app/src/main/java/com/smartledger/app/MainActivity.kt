@@ -186,6 +186,8 @@ private fun SmartLedgerRoot(viewModel: LedgerViewModel) {
                     onUnblockCounterpartyRule = viewModel::unblockCounterpartyByRule,
                     onUpdateCategory = viewModel::updateTransactionCategory,
                     onDelete = viewModel::deleteTransaction,
+                    onDeleteBatch = viewModel::deleteTransactions,
+                    onDeleteAll = viewModel::deleteAllTransactions,
                     onApprovePendingDuplicate = viewModel::approvePendingDuplicate,
                     onDismissPendingDuplicate = viewModel::dismissPendingDuplicate,
                     onApproveAllPendingDuplicates = viewModel::approveAllPendingDuplicates,
@@ -254,6 +256,7 @@ private fun SmartLedgerRoot(viewModel: LedgerViewModel) {
                     onToggleExclusionRule = viewModel::toggleExclusionRule,
                     onDeleteExclusionRule = viewModel::deleteExclusionRule,
                     onSimulateCapture = viewModel::simulateSampleCapture,
+                    onDeleteAllTransactions = viewModel::deleteAllTransactions,
                     onSaveUpdateSettings = { source, autoCheck ->
                         viewModel.saveUpdateSettings(context, source, autoCheck)
                     },

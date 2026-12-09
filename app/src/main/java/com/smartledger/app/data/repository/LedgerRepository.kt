@@ -328,6 +328,22 @@ class LedgerRepository(
         transactionDao.delete(entity)
     }
 
+    suspend fun deleteTransactionsByIds(ids: Collection<Long>): Int {
+        if (ids.isEmpty()) return 0
+        var totalDeleted = 0
+        // SQLite 单次 IN 参数上限为 999，按 500 条分批删除更安全
+        ids.chunked(500).forEach { batch ->
+            totalDeleted += transactionDao.deleteByIds(batch)
+        }
+        return totalDeleted
+    }
+
+    suspend fun deleteAllTransactions(clearPendingDuplicates: Boolean = true): Pair<Int, Int> {
+        val deletedTx = transactionDao.deleteAll()
+        val deletedPending = if (clearPendingDuplicates) pendingDuplicateDao.deleteAll() else 0
+        return deletedTx to deletedPending
+    }
+
     suspend fun clearCreditCardSmsTransactions(): Int {
         return transactionDao.deleteBySource(TransactionSource.CREDIT_CARD_SMS.name)
     }

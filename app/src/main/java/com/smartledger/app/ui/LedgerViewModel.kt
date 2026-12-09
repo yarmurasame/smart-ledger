@@ -582,6 +582,25 @@ class LedgerViewModel(
         }
     }
 
+    fun deleteTransactions(ids: Set<Long>) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val count = repository.deleteTransactionsByIds(ids)
+            _toastMessages.tryEmit("已删除 $count 条记账记录")
+        }
+    }
+
+    fun deleteAllTransactions() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val (deletedTx, deletedPending) = repository.deleteAllTransactions(clearPendingDuplicates = true)
+            val msg = buildString {
+                append("已一键清空全部 $deletedTx 条记账记录")
+                if (deletedPending > 0) append("（同时清理 $deletedPending 条待确认重复项）")
+            }
+            _toastMessages.tryEmit(msg)
+        }
+    }
+
     fun addExclusionRule(
         pattern: String,
         matchType: ExclusionMatchType,
