@@ -313,6 +313,8 @@ private fun SmartLedgerRoot(
                     onExcludeCounterpartyRule = viewModel::excludeCounterpartyByRule,
                     onUnblockCounterpartyRule = viewModel::unblockCounterpartyByRule,
                     onUpdateCategory = viewModel::updateTransactionCategory,
+                    onUpdateTimestamp = viewModel::updateTransactionTimestamp,
+                    onUpdateCounterparty = viewModel::updateTransactionCounterparty,
                     onApplyCategoryToCounterparty = viewModel::applyCategoryToCounterparty,
                     onDelete = viewModel::deleteTransaction,
                     onDeleteBatch = viewModel::deleteTransactions,

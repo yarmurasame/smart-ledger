@@ -415,6 +415,23 @@ class LedgerRepository(
         transactionDao.update(entity.copy(category = category))
     }
 
+    suspend fun updateTransactionTimestamp(entity: TransactionEntity, newTimestamp: Long) {
+        transactionDao.update(entity.copy(timestamp = newTimestamp))
+    }
+
+    suspend fun updateTransactionCounterparty(entity: TransactionEntity, newCounterparty: String) {
+        val cleaned = newCounterparty.trim()
+        if (cleaned.isEmpty()) return
+        val ruleCat = categoryRuleDao.findByCounterparty(cleaned)?.category
+        val nextCategory = ruleCat ?: entity.category
+        transactionDao.update(
+            entity.copy(
+                counterparty = cleaned,
+                category = nextCategory
+            )
+        )
+    }
+
     /**
      * 将指定收款方的全部历史流水批量贴上某一分类标签，并可选保存为后续自动分类规则。
      */

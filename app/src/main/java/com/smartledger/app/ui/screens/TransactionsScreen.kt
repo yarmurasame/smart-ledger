@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -88,15 +89,20 @@ import com.smartledger.app.ui.MonthlySummary
 import com.smartledger.app.ui.SourceFilter
 import com.smartledger.app.ui.TypeFilter
 import com.smartledger.app.ui.buildCounterpartySuggestions
+import com.smartledger.app.ui.buildDateTimeTimestampMs
 import com.smartledger.app.ui.components.LedgerDateRangeDialog
 import com.smartledger.app.ui.components.LedgerSingleDatePickerDialog
 import com.smartledger.app.ui.currentDateString
 import com.smartledger.app.ui.currentYearMonth
 import com.smartledger.app.ui.dateDaysAgoString
+import com.smartledger.app.ui.defaultManualDateForScope
 import com.smartledger.app.ui.manualDateToTimestampMs
 import com.smartledger.app.ui.manualYearMonthToTimestampMs
 import com.smartledger.app.ui.shiftYearMonth
+import com.smartledger.app.ui.timestampToDateString
+import com.smartledger.app.ui.timestampToYearMonth
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
@@ -124,6 +130,8 @@ fun TransactionsScreen(
     onExcludeCounterpartyRule: (String) -> Unit,
     onUnblockCounterpartyRule: (TransactionEntity) -> Unit,
     onUpdateCategory: (TransactionEntity, ExpenseCategory) -> Unit,
+    onUpdateTimestamp: (TransactionEntity, Long) -> Unit,
+    onUpdateCounterparty: (TransactionEntity, String) -> Unit,
     onApplyCategoryToCounterparty: (String, ExpenseCategory, Boolean) -> Unit,
     onDelete: (TransactionEntity) -> Unit,
     onDeleteBatch: (Set<Long>) -> Unit,
@@ -655,11 +663,10 @@ fun TransactionsScreen(
     }
 
     if (showAddDialog) {
-        val initialDate = when (state.dateScope.mode) {
-            DateScopeMode.SINGLE_DAY -> state.dateScope.singleDate
-            else -> currentDateString()
+        val initialDate = defaultManualDateForScope(state.dateScope)
+        val initialYearMonth = initialDate.take(7).ifBlank {
+            state.dateScope.effectiveYearMonth().ifBlank { currentYearMonth() }
         }
-        val initialYearMonth = state.dateScope.effectiveYearMonth().ifBlank { currentYearMonth() }
         AddManualTransactionDialog(
             exchangeRates = exchangeRates,
             initialDate = initialDate,
@@ -686,6 +693,8 @@ fun TransactionsScreen(
             sameCounterpartyCount = samePartyCount,
             savedCategoryRule = existingCategoryRule?.category,
             exclusionRules = state.exclusionRules,
+            historyTransactions = state.allTransactions,
+            categoryRules = state.categoryRules,
             onDismiss = { selectedTxId = null },
             onToggleExcluded = {
                 onToggleExcluded(tx)
@@ -698,6 +707,12 @@ fun TransactionsScreen(
             },
             onUpdateCategory = { newCat ->
                 onUpdateCategory(tx, newCat)
+            },
+            onUpdateTimestamp = { newTs ->
+                onUpdateTimestamp(tx, newTs)
+            },
+            onUpdateCounterparty = { newParty ->
+                onUpdateCounterparty(tx, newParty)
             },
             onApplyCategoryToAll = { cat, rememberRule ->
                 onApplyCategoryToCounterparty(tx.counterparty, cat, rememberRule)
@@ -1432,16 +1447,22 @@ private fun TransactionDetailDialog(
     sameCounterpartyCount: Int,
     savedCategoryRule: ExpenseCategory?,
     exclusionRules: List<ExclusionRuleEntity>,
+    historyTransactions: List<TransactionEntity>,
+    categoryRules: List<CounterpartyCategoryRuleEntity>,
     onDismiss: () -> Unit,
     onToggleExcluded: () -> Unit,
     onExcludeCounterpartyRule: () -> Unit,
     onUnblockCounterpartyRule: () -> Unit,
     onUpdateCategory: (ExpenseCategory) -> Unit,
+    onUpdateTimestamp: (Long) -> Unit,
+    onUpdateCounterparty: (String) -> Unit,
     onApplyCategoryToAll: (ExpenseCategory, Boolean) -> Unit,
     onDelete: () -> Unit
 ) {
     val timeFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA) }
     var rememberCategoryRule by remember(tx.counterparty) { mutableStateOf(true) }
+    var showEditTimeDialog by remember(tx.id) { mutableStateOf(false) }
+    var showEditCounterpartyDialog by remember(tx.id) { mutableStateOf(false) }
     val matchedRule = remember(tx, exclusionRules) {
         ExclusionMatcher.findMatchingRule(
             counterparty = tx.counterparty,
@@ -1453,7 +1474,32 @@ private fun TransactionDetailDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(tx.counterparty) },
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = tx.counterparty,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = { showEditCounterpartyDialog = true },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("改商户")
+                }
+            }
+        },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -1461,7 +1507,28 @@ private fun TransactionDetailDialog(
             ) {
                 Text("金额：¥${AmountParser.formatCents(tx.amountCents)}（${tx.type.displayName}）")
                 Text("来源：${tx.source.displayName}${tx.bankName?.let { " · $it" }.orEmpty()}")
-                Text("时间：${timeFmt.format(Date(tx.timestamp))}")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "时间：${timeFmt.format(Date(tx.timestamp))}",
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { showEditTimeDialog = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CalendarMonth,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("修改时间")
+                    }
+                }
                 if (tx.note.isNotBlank()) {
                     Text("备注：${tx.note}", style = MaterialTheme.typography.bodySmall)
                 }
@@ -1568,6 +1635,305 @@ private fun TransactionDetailDialog(
             }
         }
     )
+
+    if (showEditTimeDialog) {
+        EditTransactionTimeDialog(
+            initialTimestampMs = tx.timestamp,
+            onDismiss = { showEditTimeDialog = false },
+            onConfirm = { newTs ->
+                onUpdateTimestamp(newTs)
+                showEditTimeDialog = false
+            }
+        )
+    }
+
+    if (showEditCounterpartyDialog) {
+        EditTransactionCounterpartyDialog(
+            initialCounterparty = tx.counterparty,
+            historyTransactions = historyTransactions,
+            categoryRules = categoryRules,
+            onDismiss = { showEditCounterpartyDialog = false },
+            onConfirm = { newParty ->
+                onUpdateCounterparty(newParty)
+                showEditCounterpartyDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun EditTransactionCounterpartyDialog(
+    initialCounterparty: String,
+    historyTransactions: List<TransactionEntity>,
+    categoryRules: List<CounterpartyCategoryRuleEntity>,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var input by remember(initialCounterparty) { mutableStateOf(initialCounterparty) }
+    val suggestions = remember(input, historyTransactions, categoryRules) {
+        buildCounterpartySuggestions(
+            transactions = historyTransactions,
+            categoryRules = categoryRules,
+            query = if (input.trim() == initialCounterparty.trim()) "" else input,
+            limit = 6
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("修改收款对象") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    label = { Text("收款对象 / 商户名称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (suggestions.isNotEmpty()) {
+                    Text(
+                        text = "历史商户快捷选择（若绑定固定分类将自动同步）：",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        suggestions.forEach { item ->
+                            val countSuffix = if (item.txCount > 0) " (${item.txCount}笔)" else ""
+                            AssistChip(
+                                onClick = { input = item.name },
+                                label = {
+                                    Text(
+                                        text = "${item.name} · ${item.suggestedCategory.displayName}$countSuffix",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val cleaned = input.trim()
+                    if (cleaned.isNotEmpty()) {
+                        onConfirm(cleaned)
+                    }
+                }
+            ) {
+                Text("保存")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
+
+@Composable
+private fun EditTransactionTimeDialog(
+    initialTimestampMs: Long,
+    onDismiss: () -> Unit,
+    onConfirm: (Long) -> Unit
+) {
+    val initCal = remember(initialTimestampMs) {
+        Calendar.getInstance().apply { timeInMillis = initialTimestampMs }
+    }
+    var precision by remember(initialTimestampMs) { mutableStateOf(ManualTimePrecision.DAY) }
+    var selectedDate by remember(initialTimestampMs) { mutableStateOf(timestampToDateString(initialTimestampMs)) }
+    var selectedYearMonth by remember(initialTimestampMs) { mutableStateOf(timestampToYearMonth(initialTimestampMs)) }
+    var hourText by remember(initialTimestampMs) { mutableStateOf("%02d".format(initCal.get(Calendar.HOUR_OF_DAY))) }
+    var minuteText by remember(initialTimestampMs) { mutableStateOf("%02d".format(initCal.get(Calendar.MINUTE))) }
+    var showDatePicker by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("修改记账时间") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ManualTimePrecision.entries.forEach { p ->
+                        FilterChip(
+                            selected = precision == p,
+                            onClick = { precision = p },
+                            label = { Text(p.label) }
+                        )
+                    }
+                }
+
+                if (precision == ManualTimePrecision.DAY) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showDatePicker = true },
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CalendarMonth,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = selectedDate,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                text = "点击选日期",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = hourText,
+                            onValueChange = { s -> hourText = s.filter { it.isDigit() }.take(2) },
+                            label = { Text("小时 (0-23)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = minuteText,
+                            onValueChange = { s -> minuteText = s.filter { it.isDigit() }.take(2) },
+                            label = { Text("分钟 (0-59)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AssistChip(
+                            onClick = {
+                                val today = currentDateString()
+                                selectedDate = today
+                                selectedYearMonth = today.take(7)
+                            },
+                            label = { Text("今天") }
+                        )
+                        AssistChip(
+                            onClick = {
+                                val yesterday = dateDaysAgoString(1)
+                                selectedDate = yesterday
+                                selectedYearMonth = yesterday.take(7)
+                            },
+                            label = { Text("昨天") }
+                        )
+                    }
+                } else {
+                    val ymParts = selectedYearMonth.split("-")
+                    val ymYear = ymParts.getOrNull(0)?.toIntOrNull() ?: currentYearMonth().substring(0, 4).toInt()
+                    val ymMonth = ymParts.getOrNull(1)?.toIntOrNull() ?: 1
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = { selectedYearMonth = shiftYearMonth(selectedYearMonth, -1) }) {
+                                Icon(Icons.Default.ChevronLeft, contentDescription = "上个月")
+                            }
+                            Text(
+                                text = "${ymYear}年${"%02d".format(ymMonth)}月",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            IconButton(onClick = { selectedYearMonth = shiftYearMonth(selectedYearMonth, 1) }) {
+                                Icon(Icons.Default.ChevronRight, contentDescription = "下个月")
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        (1..12).forEach { m ->
+                            val candidate = "%04d-%02d".format(ymYear, m)
+                            FilterChip(
+                                selected = candidate == selectedYearMonth,
+                                onClick = { selectedYearMonth = candidate },
+                                label = { Text("${m}月") }
+                            )
+                        }
+                    }
+                    Text(
+                        text = "保存后将归入 $selectedYearMonth 月度账单（默认 1 日 12:00）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val newTs = when (precision) {
+                        ManualTimePrecision.DAY -> {
+                            val h = (hourText.toIntOrNull() ?: initCal.get(Calendar.HOUR_OF_DAY)).coerceIn(0, 23)
+                            val m = (minuteText.toIntOrNull() ?: initCal.get(Calendar.MINUTE)).coerceIn(0, 59)
+                            val s = initCal.get(Calendar.SECOND)
+                            buildDateTimeTimestampMs(selectedDate, h, m, s, fallbackMs = initialTimestampMs)
+                        }
+                        ManualTimePrecision.MONTH -> manualYearMonthToTimestampMs(selectedYearMonth, initialTimestampMs)
+                    }
+                    onConfirm(newTs)
+                }
+            ) {
+                Text("保存时间")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+
+    if (showDatePicker) {
+        LedgerSingleDatePickerDialog(
+            title = "选择记账日期",
+            initialDate = selectedDate,
+            onDismiss = { showDatePicker = false },
+            onConfirm = { picked ->
+                selectedDate = picked
+                selectedYearMonth = picked.take(7)
+                showDatePicker = false
+            }
+        )
+    }
 }
 
 private enum class ManualTimePrecision(val label: String) {

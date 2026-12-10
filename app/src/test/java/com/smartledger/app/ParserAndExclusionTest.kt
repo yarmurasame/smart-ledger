@@ -10,14 +10,19 @@ import com.smartledger.app.data.model.TransactionSource
 import com.smartledger.app.data.model.TransactionType
 import com.smartledger.app.data.repository.LedgerRepository
 import com.smartledger.app.domain.parser.ParsedTransaction
+import com.smartledger.app.ui.DateScope
+import com.smartledger.app.ui.DateScopeMode
 import com.smartledger.app.ui.FilterState
 import com.smartledger.app.ui.SourceFilter
 import com.smartledger.app.ui.buildCounterpartySuggestions
 import com.smartledger.app.ui.buildDailySummariesForMonth
+import com.smartledger.app.ui.buildDateTimeTimestampMs
+import com.smartledger.app.ui.defaultManualDateForScope
 import com.smartledger.app.ui.manualDateToTimestampMs
 import com.smartledger.app.ui.manualYearMonthToTimestampMs
 import com.smartledger.app.ui.matchesLedgerFilter
 import com.smartledger.app.ui.matchesSourceFilter
+import com.smartledger.app.ui.replaceDatePreserveClock
 import com.smartledger.app.ui.timestampToDateString
 import com.smartledger.app.ui.timestampToYearMonth
 import com.smartledger.app.domain.currency.CurrencyCode
@@ -897,5 +902,71 @@ class ParserAndExclusionTest {
         assertNotNull(mergedCommaDesc.transaction)
         assertEquals(9800L, mergedCommaDesc.transaction!!.amountCents)
         assertEquals("异环", mergedCommaDesc.transaction!!.counterparty)
+    }
+
+    @Test
+    fun rejectAlipayHomeMessageCardAndParseAlipayPlusMerchant() {
+        // 1. 支付宝首页带「1小时前 ¥139.54」或「1条新支付消息 ¥4.24」卡片必须彻底跳过
+        val alipayHomeOldTx = PaymentAccessibilityParser.parseWithReason(
+            packageName = NotificationParser.ALIPAY_PACKAGE,
+            screenTexts = listOf(
+                "松开刷新", "雪兰莪", "搜索框", "搜索", "惠出境", "更多操作",
+                "扫一扫", "境外支付", "境外出行", "支付成功", "1小时前", "¥139.54"
+            )
+        )
+        assertNull(alipayHomeOldTx.transaction)
+
+        val alipayHomeNewMsg = PaymentAccessibilityParser.parseWithReason(
+            packageName = NotificationParser.ALIPAY_PACKAGE,
+            screenTexts = listOf(
+                "松开刷新", "雪兰莪", "搜索框", "扫一扫", "1条新支付消息", "支付成功", "¥4.24"
+            )
+        )
+        assertNull(alipayHomeNewMsg.transaction)
+
+        // 2. 真实 Alipay+ 境外支付成功页：跳过「商家处理中 / 商家收款成功」，精准提取 SUPERMOM SDN BHD 和 ¥4.24
+        val alipayPlusSuccess = PaymentAccessibilityParser.parseWithReason(
+            packageName = NotificationParser.ALIPAY_PACKAGE,
+            screenTexts = listOf(
+                "商家处理中，请稍候 ¥ 4.24",
+                "商家处理中，请稍候",
+                "4.24",
+                "订单金额：2.60马来西亚林吉特",
+                "支付成功",
+                "商家处理中",
+                "商家收款成功",
+                "SUPERMOM SDN BHD",
+                "¥ 4.24",
+                "付款方式"
+            )
+        )
+        assertNotNull(alipayPlusSuccess.transaction)
+        assertEquals(424L, alipayPlusSuccess.transaction!!.amountCents)
+        assertEquals("SUPERMOM SDN BHD", alipayPlusSuccess.transaction!!.counterparty)
+    }
+
+    @Test
+    fun defaultManualDateFollowsViewedMonthAndEditTimestampPreservesClock() {
+        // 在 10 月页面手动添加，默认日期自动落在 10 月
+        val octScope = DateScope(mode = DateScopeMode.MONTH, yearMonth = "2026-10")
+        assertEquals("2026-10-10", defaultManualDateForScope(octScope, todayDate = "2026-12-10"))
+
+        // 若今天是 31 日但查看 2 月，自动夹紧到 2 月末，绝不越界
+        val febScope = DateScope(mode = DateScopeMode.MONTH, yearMonth = "2026-02")
+        assertEquals("2026-02-28", defaultManualDateForScope(febScope, todayDate = "2026-03-31"))
+
+        // 当月页面保持今天
+        val curScope = DateScope(mode = DateScopeMode.MONTH, yearMonth = "2026-12")
+        assertEquals("2026-12-10", defaultManualDateForScope(curScope, todayDate = "2026-12-10"))
+
+        // 日期范围页面：今天不在范围内时落在范围结束日
+        val rangeScope = DateScope(mode = DateScopeMode.DATE_RANGE, startDate = "2026-11-01", endDate = "2026-11-15")
+        assertEquals("2026-11-15", defaultManualDateForScope(rangeScope, todayDate = "2026-12-10"))
+
+        // 详情页修改日期与时分秒
+        val orig = buildDateTimeTimestampMs("2026-12-09", 20, 47, 29)
+        val moved = replaceDatePreserveClock(orig, "2026-10-15")
+        assertEquals("2026-10-15", timestampToDateString(moved))
+        assertEquals("2026-10", timestampToYearMonth(moved))
     }
 }

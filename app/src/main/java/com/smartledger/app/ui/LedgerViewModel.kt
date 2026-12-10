@@ -587,6 +587,26 @@ class LedgerViewModel(
         }
     }
 
+    fun updateTransactionTimestamp(tx: TransactionEntity, newTimestamp: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.updateTransactionTimestamp(tx, newTimestamp)
+            val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
+            _toastMessages.tryEmit("已修改记账时间为 ${fmt.format(Date(newTimestamp))}")
+        }
+    }
+
+    fun updateTransactionCounterparty(tx: TransactionEntity, newCounterparty: String) {
+        val cleaned = newCounterparty.trim()
+        if (cleaned.isEmpty()) {
+            _toastMessages.tryEmit("收款对象不能为空")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.updateTransactionCounterparty(tx, cleaned)
+            _toastMessages.tryEmit("已修改收款对象为「$cleaned」")
+        }
+    }
+
     fun applyCategoryToCounterparty(
         counterparty: String,
         category: ExpenseCategory,
@@ -1254,6 +1274,98 @@ fun manualYearMonthToTimestampMs(yearMonth: String, nowMs: Long = System.current
         set(Calendar.HOUR_OF_DAY, 12)
         set(Calendar.MINUTE, 0)
         set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    return cal.timeInMillis
+}
+
+/**
+ * 根据当前流水页面所处周期，计算手动记账默认日期：
+ * - 按单日：默认落在所选当天
+ * - 按月：若正在看当月则用今天；若在第 N 月页面则默认落在第 N 月内（同日号，超该月天数自动夹紧到月末）
+ * - 日期范围：今天在范围内则用今天，否则用范围结束日
+ */
+fun defaultManualDateForScope(
+    scope: DateScope,
+    todayDate: String = currentDateString()
+): String {
+    return when (scope.mode) {
+        DateScopeMode.SINGLE_DAY -> scope.singleDate.ifBlank { todayDate }
+        DateScopeMode.MONTH -> {
+            val targetYm = scope.yearMonth.ifBlank { todayDate.take(7) }
+            if (targetYm == todayDate.take(7)) {
+                todayDate
+            } else {
+                val ymParts = targetYm.split("-")
+                val year = ymParts.getOrNull(0)?.toIntOrNull()
+                val month = ymParts.getOrNull(1)?.toIntOrNull()
+                val todayDay = todayDate.split("-").getOrNull(2)?.toIntOrNull() ?: 1
+                if (year != null && month != null && month in 1..12) {
+                    val cal = Calendar.getInstance().apply {
+                        set(Calendar.YEAR, year)
+                        set(Calendar.MONTH, month - 1)
+                        set(Calendar.DAY_OF_MONTH, 1)
+                    }
+                    val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+                    val safeDay = todayDay.coerceIn(1, maxDay)
+                    "%04d-%02d-%02d".format(year, month, safeDay)
+                } else {
+                    todayDate
+                }
+            }
+        }
+        DateScopeMode.DATE_RANGE -> {
+            val start = scope.startDate
+            val end = scope.endDate
+            when {
+                start.isNotBlank() && end.isNotBlank() && todayDate in start..end -> todayDate
+                end.isNotBlank() -> end
+                start.isNotBlank() -> start
+                else -> todayDate
+            }
+        }
+    }
+}
+
+/** 修改交易日期并保留原记录的时分秒 */
+fun replaceDatePreserveClock(originalTimestampMs: Long, newDateStr: String): Long {
+    val parts = newDateStr.trim().split("-")
+    if (parts.size != 3) return originalTimestampMs
+    val year = parts[0].toIntOrNull() ?: return originalTimestampMs
+    val month = parts[1].toIntOrNull() ?: return originalTimestampMs
+    val day = parts[2].toIntOrNull() ?: return originalTimestampMs
+    val cal = Calendar.getInstance().apply {
+        timeInMillis = originalTimestampMs
+        set(Calendar.YEAR, year)
+        set(Calendar.MONTH, month - 1)
+        val maxDay = getActualMaximum(Calendar.DAY_OF_MONTH)
+        set(Calendar.DAY_OF_MONTH, day.coerceIn(1, maxDay))
+    }
+    return cal.timeInMillis
+}
+
+/** 按指定的年月日与时分构建时间戳 */
+fun buildDateTimeTimestampMs(
+    dateStr: String,
+    hour: Int,
+    minute: Int,
+    second: Int = 0,
+    fallbackMs: Long = System.currentTimeMillis()
+): Long {
+    val parts = dateStr.trim().split("-")
+    if (parts.size != 3) return fallbackMs
+    val year = parts[0].toIntOrNull() ?: return fallbackMs
+    val month = parts[1].toIntOrNull() ?: return fallbackMs
+    val day = parts[2].toIntOrNull() ?: return fallbackMs
+    val cal = Calendar.getInstance().apply {
+        set(Calendar.YEAR, year)
+        set(Calendar.MONTH, month - 1)
+        set(Calendar.DAY_OF_MONTH, 1)
+        val maxDay = getActualMaximum(Calendar.DAY_OF_MONTH)
+        set(Calendar.DAY_OF_MONTH, day.coerceIn(1, maxDay))
+        set(Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
+        set(Calendar.MINUTE, minute.coerceIn(0, 59))
+        set(Calendar.SECOND, second.coerceIn(0, 59))
         set(Calendar.MILLISECOND, 0)
     }
     return cal.timeInMillis

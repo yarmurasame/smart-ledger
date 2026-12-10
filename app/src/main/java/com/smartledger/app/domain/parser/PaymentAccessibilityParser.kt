@@ -18,6 +18,13 @@ data class ScreenParseResult(
  */
 object PaymentAccessibilityParser {
 
+    /** App 首页 / 消息盒子 / 底部导航页特征词：防止首页消息预览卡片触发重复记账 */
+    private val homeOrFeedPageMarkers = listOf(
+        "松开刷新", "扫一扫", "搜索框", "惠出境", "境外出行",
+        "新支付消息", "条新支付消息", "服务消息", "消息盒子",
+        "通讯录", "朋友圈", "我关注的"
+    )
+
     /** 历史账单列表 / 历史账单详情页特征词：避免用户自己翻账单时误触发重复记账 */
     private val historyListPageMarkers = listOf(
         "全部账单", "月账单", "收支统计", "零钱明细", "账单明细",
@@ -53,8 +60,15 @@ object PaymentAccessibilityParser {
         "付款方式", "支付方式", "银行卡", "信用卡", "储蓄卡", "支付优惠", "优惠", "汇率", "标价",
         "满减", "立减", "随机立减", "订单详情", "查看账单", "查看详情", "账单详情", "电子凭证",
         "微信支付安全保障", "摇优惠", "支付有优惠", "领取优惠", "更多服务", "客服",
+        "商家处理中", "商家处理中，请稍候", "商家收款成功", "商家已收款", "商户已收款",
+        "请稍候", "订单金额", "支付消息", "服务消息", "处理中", "已收款",
+        "付款凭证", "可向商家出示此页面作为付款凭证",
         "done", "close", "share", "receipt", "payment successful", "successful",
         "amount", "total", "payment method", "ewallet balance", "touch 'n go ewallet"
+    )
+
+    private val relativeTimeOrNoticeRegex = Regex(
+        """^(?:\d+\s*(?:秒|分钟|小时|天)前|刚刚|昨天.*|前天.*|\d+\s*条.*消息.*)$"""
     )
 
     private val currencySymbolOnlyRegex = Regex("""^(?:¥|￥|RM|MYR|USD|US\$|\$|JPY|JP¥|CNY|RMB)$""", RegexOption.IGNORE_CASE)
@@ -107,6 +121,10 @@ object PaymentAccessibilityParser {
 
         val joined = cleanedLines.joinToString(" | ")
         val joinedLower = joined.lowercase()
+
+        if (homeOrFeedPageMarkers.any { joinedLower.contains(it.lowercase()) }) {
+            return ScreenParseResult(null, "App首页或消息盒子页面，跳过防误采")
+        }
 
         if (historyListPageMarkers.any { joinedLower.contains(it.lowercase()) }) {
             return ScreenParseResult(null, "账单历史/详情浏览页，跳过防误采")
@@ -346,8 +364,12 @@ object PaymentAccessibilityParser {
         if (amountWithSymbolRegex.containsMatchIn(cleaned)) return false
         if (amountWithSuffixRegex.containsMatchIn(cleaned)) return false
         if (discountOrBalanceContextRegex.containsMatchIn(cleaned)) return false
-        // 排除时间格式（2026-12-09 / 14:30）或纯标点
+        // 排除时间格式（2026-12-09 / 14:30 / 1小时前）、消息提示与状态文案
         if (Regex("""^\d{2,4}[-/:年]\d{1,2}.*""").matches(cleaned)) return false
+        if (relativeTimeOrNoticeRegex.matches(cleaned)) return false
+        if (cleaned.contains("处理中") || cleaned.contains("请稍候") || cleaned.contains("收款成功") ||
+            cleaned.contains("支付消息") || cleaned.contains("服务消息")
+        ) return false
         if (cleaned.startsWith("付款给") || cleaned.startsWith("支付给")) return false
         return true
     }

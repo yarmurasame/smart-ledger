@@ -1,7 +1,7 @@
 {
-    "versionCode":  14,
-    "versionName":  "1.4.5",
-    "apkUrl":  "https://github.com/yarmurasame/smart-ledger/releases/download/v1.4.5/smart-ledger-v1.4.5-debug.apk",
-    "releaseNotes":  "1. 重点修复微信扫码支付结果页（如「支付成功 / 异环 / ¥ 98.00 / 完成」）无障碍漏抓问题：补齐 flagIncludeNotImportantViews 与多窗口扫描，取消父容器 isVisibleToUser=false 的子树误剪枝，将遍历深度提升至 36 层并同时采集 text 与 contentDescription\n2. 兼容微信多行合并节点及 contentDescription 逗号合并文案，增强支付类窗口（Wallet/Pay/Tenpay/PaidOrder）的自动诊断记录\n3. 在「通知监听实时诊断」面板新增「记录支付 App 无障碍页面节点（排障模式）」开关，便于真机秒级定位新支付界面结构",
-    "sha256":  "5e6a935c5f500db92af6a191398caf17d64ce2e07970244ff8285fbd33a39ea3"
+    "versionCode":  15,
+    "versionName":  "1.4.6",
+    "apkUrl":  "https://github.com/yarmurasame/smart-ledger/releases/download/v1.4.6/smart-ledger-v1.4.6-debug.apk",
+    "releaseNotes":  "1. 彻底修复支付宝首页消息盒子卡片误触发无障碍重复记账的问题（拦截含松开刷新/扫一扫/搜索框/新支付消息等首页与消息页，避免旧的 ¥139.54 与刚付完退回首页的 ¥4.24 重复入账）\n2. 修复支付宝 Alipay+ 境外支付成功页把「商家处理中」误识别为商户名的问题，精准提取真实商户（如 SUPERMOM SDN BHD）并过滤「1小时前/1条新支付消息」等噪声\n3. 流水详情页新增「修改时间」（按日+时分 / 按月）与「改商户」（支持历史商户快捷联想并自动套用固定分类）功能\n4. 优化手动记账默认时间：在第几月的页面点击「+」手动记账，默认日期直接落在该月内（按单日/日期范围也同步跟随当前所处周期）",
+    "sha256":  "b671dc28c748279ce20ec3d7e5c9bfb250b42d10f981979a0ba0c77a0d335e35"
 }
