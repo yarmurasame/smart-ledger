@@ -19,6 +19,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -30,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.smartledger.app.ui.clampDateToToday
 import com.smartledger.app.ui.currentDateString
 import com.smartledger.app.ui.currentYearMonth
 import com.smartledger.app.ui.dateDaysAgoString
@@ -46,22 +48,45 @@ import java.util.Calendar
 fun LedgerSingleDatePickerDialog(
     initialDate: String,
     title: String = "选择日期",
+    allowFutureDates: Boolean = false,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
-    val initialUtc = remember(initialDate) {
-        localDateStringToUtcMillis(initialDate) ?: localDateStringToUtcMillis(currentDateString())
+    val today = remember { currentDateString() }
+    val todayYear = remember(today) { today.substringBefore("-").toIntOrNull() ?: Calendar.getInstance().get(Calendar.YEAR) }
+    val maxUtcMillis = remember(today) { localDateStringToUtcMillis(today) ?: Long.MAX_VALUE }
+    val safeInitialDate = remember(initialDate, allowFutureDates, today) {
+        if (allowFutureDates) initialDate else clampDateToToday(initialDate, today)
     }
-    val pickerState = rememberDatePickerState(initialSelectedDateMillis = initialUtc)
+    val initialUtc = remember(safeInitialDate, today) {
+        localDateStringToUtcMillis(safeInitialDate) ?: localDateStringToUtcMillis(today)
+    }
+    val selectableDates = remember(allowFutureDates, maxUtcMillis, todayYear) {
+        object : SelectableDates {
+            override fun isSelectableDate(utcTimeMillis: Long): Boolean {
+                return allowFutureDates || utcTimeMillis <= maxUtcMillis
+            }
+
+            override fun isSelectableYear(year: Int): Boolean {
+                return allowFutureDates || year <= todayYear
+            }
+        }
+    }
+    val pickerState = rememberDatePickerState(
+        initialSelectedDateMillis = initialUtc,
+        yearRange = if (allowFutureDates) 2000..(todayYear + 10) else 2000..todayYear,
+        selectableDates = selectableDates
+    )
 
     DatePickerDialog(
         onDismissRequest = onDismiss,
         confirmButton = {
             Button(
                 onClick = {
-                    val selected = pickerState.selectedDateMillis?.let { utcMillisToLocalDateString(it) }
-                        ?: initialDate
-                    onConfirm(selected)
+                    val rawSelected = pickerState.selectedDateMillis?.let { utcMillisToLocalDateString(it) }
+                        ?: safeInitialDate
+                    val finalSelected = if (allowFutureDates) rawSelected else clampDateToToday(rawSelected, today)
+                    onConfirm(finalSelected)
                 }
             ) {
                 Text("确定")
@@ -72,7 +97,7 @@ fun LedgerSingleDatePickerDialog(
                 TextButton(onClick = { onConfirm(dateDaysAgoString(1)) }) {
                     Text("昨天")
                 }
-                TextButton(onClick = { onConfirm(currentDateString()) }) {
+                TextButton(onClick = { onConfirm(today) }) {
                     Text("今天")
                 }
                 TextButton(onClick = onDismiss) {
@@ -100,11 +125,17 @@ fun LedgerDateRangeDialog(
     initialStartDate: String,
     initialEndDate: String,
     title: String = "选择日期范围",
+    allowFutureDates: Boolean = false,
     onDismiss: () -> Unit,
     onConfirm: (String, String) -> Unit
 ) {
-    var startDate by remember(initialStartDate) { mutableStateOf(initialStartDate) }
-    var endDate by remember(initialEndDate) { mutableStateOf(initialEndDate) }
+    val today = remember { currentDateString() }
+    var startDate by remember(initialStartDate, allowFutureDates, today) {
+        mutableStateOf(if (allowFutureDates) initialStartDate else clampDateToToday(initialStartDate, today))
+    }
+    var endDate by remember(initialEndDate, allowFutureDates, today) {
+        mutableStateOf(if (allowFutureDates) initialEndDate else clampDateToToday(initialEndDate, today))
+    }
     var pickingStart by remember { mutableStateOf(false) }
     var pickingEnd by remember { mutableStateOf(false) }
 
@@ -219,6 +250,7 @@ fun LedgerDateRangeDialog(
         LedgerSingleDatePickerDialog(
             initialDate = orderedStart,
             title = "选择开始日期",
+            allowFutureDates = allowFutureDates,
             onDismiss = { pickingStart = false },
             onConfirm = { picked ->
                 startDate = picked
@@ -231,6 +263,7 @@ fun LedgerDateRangeDialog(
         LedgerSingleDatePickerDialog(
             initialDate = orderedEnd,
             title = "选择结束日期",
+            allowFutureDates = allowFutureDates,
             onDismiss = { pickingEnd = false },
             onConfirm = { picked ->
                 endDate = picked

@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,10 +22,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -31,6 +37,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -50,6 +57,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -57,6 +65,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -68,8 +77,15 @@ import com.smartledger.app.ui.DailySummary
 import com.smartledger.app.ui.DateScopeMode
 import com.smartledger.app.ui.LedgerUiState
 import com.smartledger.app.ui.MonthlySummary
+import com.smartledger.app.ui.MultiMonthFilterState
+import com.smartledger.app.ui.SourceFilter
+import com.smartledger.app.ui.clampYearMonthToCurrent
 import com.smartledger.app.ui.components.LedgerDateRangeDialog
 import com.smartledger.app.ui.components.LedgerSingleDatePickerDialog
+import com.smartledger.app.ui.currentDateString
+import com.smartledger.app.ui.currentYearMonth
+import com.smartledger.app.ui.matchesMultiMonthFilter
+import com.smartledger.app.ui.summarizeMonthsWithFilter
 import com.smartledger.app.ui.timestampToYearMonth
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -97,16 +113,29 @@ fun StatsScreen(
     var showSingleDatePicker by remember { mutableStateOf(false) }
     var showDateRangeDialog by remember { mutableStateOf(false) }
     var counterpartyForTagDialog by remember { mutableStateOf<String?>(null) }
+    var multiMonthFilter by remember { mutableStateOf(MultiMonthFilterState()) }
+    var showMultiMonthFilterDialog by remember { mutableStateOf(false) }
 
-    // 候选月份列表：最近 12 个月 ∪ 数据库已有记录的全部月份，按时间倒序去重
-    val candidateMonths = remember(state.monthlySummaries, state.yearMonth) {
-        val recent12 = buildRecentMonths(state.yearMonth, 12)
-        (recent12 + state.monthlySummaries.keys).distinct().sortedDescending()
+    val maxYearMonth = remember { currentYearMonth() }
+    val safeAnchorMonth = clampYearMonthToCurrent(state.yearMonth, maxYearMonth)
+
+    // 候选月份列表：最近 12 个月 ∪ 数据库已有记录的全部非未来月份，按时间倒序去重
+    val candidateMonths = remember(state.monthlySummaries, safeAnchorMonth, maxYearMonth) {
+        val recent12 = buildRecentMonths(safeAnchorMonth, 12)
+        (recent12 + state.monthlySummaries.keys.filter { it <= maxYearMonth }).distinct().sortedDescending()
     }
 
     // 多月汇总选中的月份集合（默认选中最近 3 个月）
     var selectedMonths by remember {
-        mutableStateOf(buildRecentMonths(state.yearMonth, 3).toSet())
+        mutableStateOf(buildRecentMonths(safeAnchorMonth, 3).toSet())
+    }
+
+    val filteredMultiMonthSummaries = remember(state.allTransactions, state.monthlySummaries, multiMonthFilter) {
+        if (!multiMonthFilter.isActive) {
+            state.monthlySummaries
+        } else {
+            summarizeMonthsWithFilter(state.allTransactions, multiMonthFilter)
+        }
     }
 
     var budgetInput by remember(state.yearMonth) {
@@ -160,16 +189,20 @@ fun StatsScreen(
         if (statsMode == StatsMode.MULTI_MONTH) {
             item {
                 MonthlyBarChartCard(
-                    currentYearMonth = state.yearMonth,
-                    monthlySummaries = state.monthlySummaries,
+                    currentYearMonth = safeAnchorMonth,
+                    monthlySummaries = filteredMultiMonthSummaries,
                     onJumpToMonth = onJumpToMonth
                 )
             }
             item {
                 MultiMonthSummarySection(
                     state = state,
+                    anchorMonth = safeAnchorMonth,
                     candidateMonths = candidateMonths,
                     selectedMonths = selectedMonths,
+                    multiMonthFilter = multiMonthFilter,
+                    filteredMonthlySummaries = filteredMultiMonthSummaries,
+                    onOpenFilter = { showMultiMonthFilterDialog = true },
                     onUpdateSelectedMonths = { selectedMonths = it },
                     onJumpToMonth = onJumpToMonth
                 )
@@ -466,6 +499,17 @@ fun StatsScreen(
         )
     }
 
+    if (showMultiMonthFilterDialog) {
+        MultiMonthFilterDialog(
+            initialFilter = multiMonthFilter,
+            onDismiss = { showMultiMonthFilterDialog = false },
+            onApply = { nextFilter ->
+                multiMonthFilter = nextFilter
+                showMultiMonthFilterDialog = false
+            }
+        )
+    }
+
     counterpartyForTagDialog?.let { party ->
         val totalCount = remember(party, state.allTransactions) {
             state.allTransactions.count { it.counterparty == party }
@@ -633,29 +677,38 @@ private fun MonthIncomeBreakdownCard(state: LedgerUiState) {
 @Composable
 private fun MultiMonthSummarySection(
     state: LedgerUiState,
+    anchorMonth: String,
     candidateMonths: List<String>,
     selectedMonths: Set<String>,
+    multiMonthFilter: MultiMonthFilterState,
+    filteredMonthlySummaries: Map<String, MonthlySummary>,
+    onOpenFilter: () -> Unit,
     onUpdateSelectedMonths: (Set<String>) -> Unit,
     onJumpToMonth: (String) -> Unit
 ) {
-    val orderedSelected = selectedMonths.sortedDescending()
+    val maxYearMonth = remember { currentYearMonth() }
+    val orderedSelected = selectedMonths.filter { it <= maxYearMonth }.sortedDescending()
     val monthCount = orderedSelected.size
 
-    val totalExpenseCents = orderedSelected.sumOf { state.monthlySummaries[it]?.expenseCents ?: 0L }
-    val totalIncomeCents = orderedSelected.sumOf { state.monthlySummaries[it]?.incomeCents ?: 0L }
+    val totalExpenseCents = orderedSelected.sumOf { filteredMonthlySummaries[it]?.expenseCents ?: 0L }
+    val totalIncomeCents = orderedSelected.sumOf { filteredMonthlySummaries[it]?.incomeCents ?: 0L }
     val totalNetExpenseCents = totalExpenseCents - totalIncomeCents
     val avgExpenseCents = if (monthCount > 0) totalExpenseCents / monthCount else 0L
     val avgNetExpenseCents = if (monthCount > 0) totalNetExpenseCents / monthCount else 0L
-    val maxMonthExpense = orderedSelected.maxOfOrNull { state.monthlySummaries[it]?.expenseCents ?: 0L } ?: 0L
+    val maxMonthExpense = orderedSelected.maxOfOrNull { filteredMonthlySummaries[it]?.expenseCents ?: 0L } ?: 0L
 
-    val multiMonthCategoryStats = remember(state.allTransactions, selectedMonths) {
-        if (selectedMonths.isEmpty()) {
+    val filterBrief = remember(multiMonthFilter) { buildMultiMonthFilterBrief(multiMonthFilter) }
+
+    val multiMonthCategoryStats = remember(state.allTransactions, orderedSelected, multiMonthFilter) {
+        if (orderedSelected.isEmpty()) {
             emptyList()
         } else {
+            val selectedSet = orderedSelected.toSet()
             val matched = state.allTransactions.filter { tx ->
                 tx.type == TransactionType.EXPENSE &&
                     !tx.isExcluded &&
-                    timestampToYearMonth(tx.timestamp) in selectedMonths
+                    timestampToYearMonth(tx.timestamp) in selectedSet &&
+                    matchesMultiMonthFilter(tx, multiMonthFilter)
             }
             val total = matched.sumOf { it.amountCents }
             matched.groupBy { it.category }
@@ -688,16 +741,16 @@ private fun MultiMonthSummarySection(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     AssistChip(
-                        onClick = { onUpdateSelectedMonths(buildRecentMonths(state.yearMonth, 3).toSet()) },
+                        onClick = { onUpdateSelectedMonths(buildRecentMonths(anchorMonth, 3).toSet()) },
                         label = { Text("近3个月") }
                     )
                     AssistChip(
-                        onClick = { onUpdateSelectedMonths(buildRecentMonths(state.yearMonth, 6).toSet()) },
+                        onClick = { onUpdateSelectedMonths(buildRecentMonths(anchorMonth, 6).toSet()) },
                         label = { Text("近6个月") }
                     )
                     AssistChip(
                         onClick = {
-                            val yearPrefix = state.yearMonth.substringBefore("-") + "-"
+                            val yearPrefix = anchorMonth.substringBefore("-") + "-"
                             val thisYearMonths = candidateMonths.filter { it.startsWith(yearPrefix) }.toSet()
                             onUpdateSelectedMonths(thisYearMonths)
                         },
@@ -705,7 +758,9 @@ private fun MultiMonthSummarySection(
                     )
                     AssistChip(
                         onClick = {
-                            val withData = state.monthlySummaries.filterValues { it.txCount > 0 }.keys
+                            val withData = filteredMonthlySummaries
+                                .filter { (ym, summary) -> ym <= maxYearMonth && summary.txCount > 0 }
+                                .keys
                             if (withData.isNotEmpty()) onUpdateSelectedMonths(withData)
                         },
                         label = { Text("全部有账月份") }
@@ -724,7 +779,7 @@ private fun MultiMonthSummarySection(
                 ) {
                     candidateMonths.forEach { ym ->
                         val isPicked = ym in selectedMonths
-                        val hasData = (state.monthlySummaries[ym]?.txCount ?: 0) > 0
+                        val hasData = (filteredMonthlySummaries[ym]?.txCount ?: 0) > 0
                         FilterChip(
                             selected = isPicked,
                             onClick = {
@@ -741,18 +796,56 @@ private fun MultiMonthSummarySection(
             }
         }
 
-        // 2. 多月总支出、月平均与实际支出卡片
+        // 2. 多月总支出、月平均与实际支出卡片（仅保留一个简洁筛选按钮，点开弹窗筛选）
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = if (monthCount > 0) "所选 $monthCount 个月汇总统计" else "请至少勾选 1 个月份",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (monthCount > 0) "所选 $monthCount 个月汇总统计" else "请至少勾选 1 个月份",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    FilterChip(
+                        selected = multiMonthFilter.isActive,
+                        onClick = onOpenFilter,
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.FilterList,
+                                contentDescription = "筛选",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = if (multiMonthFilter.isActive) "筛选 (${multiMonthFilter.activeConditionCount})" else "筛选",
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    )
+                }
+                if (filterBrief.isNotBlank()) {
+                    Text(
+                        text = "当前筛选：$filterBrief",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable(onClick = onOpenFilter)
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -813,7 +906,7 @@ private fun MultiMonthSummarySection(
                         fontWeight = FontWeight.Bold
                     )
                     orderedSelected.forEach { ym ->
-                        val summary = state.monthlySummaries[ym]
+                        val summary = filteredMonthlySummaries[ym]
                         val exp = summary?.expenseCents ?: 0L
                         val inc = summary?.incomeCents ?: 0L
                         val net = exp - inc
@@ -1014,9 +1107,12 @@ private fun MonthlyBarChartCard(
     monthlySummaries: Map<String, MonthlySummary>,
     onJumpToMonth: (String) -> Unit
 ) {
-    val initialYear = currentYearMonth.substringBefore("-").toIntOrNull()
-        ?: Calendar.getInstance().get(Calendar.YEAR)
-    var displayYear by remember(currentYearMonth) { mutableIntStateOf(initialYear) }
+    val maxYearMonth = remember { currentYearMonth() }
+    val maxYear = remember(maxYearMonth) {
+        maxYearMonth.substringBefore("-").toIntOrNull() ?: Calendar.getInstance().get(Calendar.YEAR)
+    }
+    val initialYear = (currentYearMonth.substringBefore("-").toIntOrNull() ?: maxYear).coerceAtMost(maxYear)
+    var displayYear by remember(currentYearMonth, maxYear) { mutableIntStateOf(initialYear) }
     var showIncomeBars by remember { mutableStateOf(true) }
 
     val months = remember(displayYear, monthlySummaries) {
@@ -1054,7 +1150,11 @@ private fun MonthlyBarChartCard(
                     IconButton(onClick = { displayYear-- }, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Default.ChevronLeft, contentDescription = "上一年")
                     }
-                    IconButton(onClick = { displayYear++ }, modifier = Modifier.size(32.dp)) {
+                    IconButton(
+                        onClick = { if (displayYear < maxYear) displayYear++ },
+                        enabled = displayYear < maxYear,
+                        modifier = Modifier.size(32.dp)
+                    ) {
                         Icon(Icons.Default.ChevronRight, contentDescription = "下一年")
                     }
                 }
@@ -1098,6 +1198,7 @@ private fun MonthlyBarChartCard(
                 months.forEach { (ym, label, pair) ->
                     val (expCents, incCents) = pair
                     val isCurrent = ym == currentYearMonth
+                    val isFuture = ym > maxYearMonth
                     BarChartColumnItem(
                         label = label,
                         expenseCents = expCents,
@@ -1105,6 +1206,7 @@ private fun MonthlyBarChartCard(
                         maxCents = maxCents,
                         showIncome = showIncomeBars,
                         highlighted = isCurrent,
+                        enabled = !isFuture,
                         columnWidthDp = 46,
                         onClick = { onJumpToMonth(ym) }
                     )
@@ -1175,8 +1277,10 @@ private fun DailyBarChartCard(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.Bottom
             ) {
+                val todayDate = remember { currentDateString() }
                 dailySummaries.forEach { day ->
                     val isCurrent = day.date == selectedSingleDate
+                    val isFuture = day.date > todayDate
                     BarChartColumnItem(
                         label = "${day.dayOfMonth}日",
                         expenseCents = day.expenseCents,
@@ -1184,6 +1288,7 @@ private fun DailyBarChartCard(
                         maxCents = maxCents,
                         showIncome = showIncomeBars,
                         highlighted = isCurrent,
+                        enabled = !isFuture,
                         columnWidthDp = 40,
                         onClick = { onJumpToDate(day.date) }
                     )
@@ -1201,6 +1306,7 @@ private fun BarChartColumnItem(
     maxCents: Long,
     showIncome: Boolean,
     highlighted: Boolean,
+    enabled: Boolean = true,
     columnWidthDp: Int,
     onClick: () -> Unit
 ) {
@@ -1216,8 +1322,9 @@ private fun BarChartColumnItem(
     Surface(
         modifier = Modifier
             .width(columnWidthDp.dp)
+            .alpha(if (enabled) 1f else 0.35f)
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick),
         shape = RoundedCornerShape(10.dp),
         color = if (highlighted) {
             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
@@ -1388,6 +1495,203 @@ private fun BatchTagCounterpartyDialog(
         confirmButton = {
             Button(onClick = { onConfirm(selectedCategory, rememberRule) }) {
                 Text("应用到全部 $recordCount 笔")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
+
+private fun buildMultiMonthFilterBrief(filter: MultiMonthFilterState): String {
+    if (!filter.isActive) return ""
+    val parts = mutableListOf<String>()
+    if (filter.searchQuery.isNotBlank()) {
+        parts += "关键词「${filter.searchQuery.trim()}」"
+    }
+    if (filter.selectedSources.isNotEmpty()) {
+        val names = filter.selectedSources.joinToString("、") { it.label }
+        parts += if (filter.excludeSources) "排除渠道($names)" else "渠道($names)"
+    }
+    if (filter.selectedCategories.isNotEmpty()) {
+        val names = filter.selectedCategories.joinToString("、") { it.displayName }
+        parts += if (filter.excludeCategories) "排除分类($names)" else "分类($names)"
+    }
+    return parts.joinToString(" · ")
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MultiMonthFilterDialog(
+    initialFilter: MultiMonthFilterState,
+    onDismiss: () -> Unit,
+    onApply: (MultiMonthFilterState) -> Unit
+) {
+    var draft by remember(initialFilter) { mutableStateOf(initialFilter) }
+    val excludeChipColors = FilterChipDefaults.filterChipColors(
+        selectedContainerColor = MaterialTheme.colorScheme.errorContainer,
+        selectedLabelColor = MaterialTheme.colorScheme.onErrorContainer,
+        selectedLeadingIconColor = MaterialTheme.colorScheme.error
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("筛选多月汇总与月均")
+                if (draft.isActive) {
+                    TextButton(onClick = { draft = MultiMonthFilterState() }) {
+                        Text("重置")
+                    }
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedTextField(
+                    value = draft.searchQuery,
+                    onValueChange = { draft = draft.copy(searchQuery = it) },
+                    label = { Text("搜索收款对象 / 备注（可选）") },
+                    singleLine = true,
+                    trailingIcon = if (draft.searchQuery.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { draft = draft.copy(searchQuery = "") }) {
+                                Icon(Icons.Default.Close, contentDescription = "清空搜索")
+                            }
+                        }
+                    } else null,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                // 渠道筛选（支持包含 / 排除多选）
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "支付渠道",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    FilterChip(
+                        selected = draft.excludeSources,
+                        onClick = { draft = draft.copy(excludeSources = !draft.excludeSources) },
+                        colors = excludeChipColors,
+                        leadingIcon = if (draft.excludeSources) {
+                            { Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        } else null,
+                        label = { Text(if (draft.excludeSources) "排除模式" else "包含模式") }
+                    )
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    FilterChip(
+                        selected = draft.selectedSources.isEmpty(),
+                        onClick = { draft = draft.copy(selectedSources = emptySet()) },
+                        label = { Text("全部") }
+                    )
+                    SourceFilter.entries.forEach { src ->
+                        val isSelected = src in draft.selectedSources
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = {
+                                val next = if (isSelected) draft.selectedSources - src else draft.selectedSources + src
+                                draft = draft.copy(selectedSources = next)
+                            },
+                            colors = if (draft.excludeSources) excludeChipColors else FilterChipDefaults.filterChipColors(),
+                            leadingIcon = if (isSelected) {
+                                {
+                                    Icon(
+                                        imageVector = if (draft.excludeSources) Icons.Default.Close else Icons.Default.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            } else null,
+                            label = {
+                                Text(
+                                    text = src.label,
+                                    textDecoration = if (draft.excludeSources && isSelected) TextDecoration.LineThrough else TextDecoration.None
+                                )
+                            }
+                        )
+                    }
+                }
+
+                // 分类筛选（支持包含 / 排除多选）
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "消费分类",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    FilterChip(
+                        selected = draft.excludeCategories,
+                        onClick = { draft = draft.copy(excludeCategories = !draft.excludeCategories) },
+                        colors = excludeChipColors,
+                        leadingIcon = if (draft.excludeCategories) {
+                            { Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        } else null,
+                        label = { Text(if (draft.excludeCategories) "排除模式" else "包含模式") }
+                    )
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    FilterChip(
+                        selected = draft.selectedCategories.isEmpty(),
+                        onClick = { draft = draft.copy(selectedCategories = emptySet()) },
+                        label = { Text("全部") }
+                    )
+                    ExpenseCategory.entries.forEach { cat ->
+                        val isSelected = cat in draft.selectedCategories
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = {
+                                val next = if (isSelected) draft.selectedCategories - cat else draft.selectedCategories + cat
+                                draft = draft.copy(selectedCategories = next)
+                            },
+                            colors = if (draft.excludeCategories) excludeChipColors else FilterChipDefaults.filterChipColors(),
+                            leadingIcon = if (isSelected) {
+                                {
+                                    Icon(
+                                        imageVector = if (draft.excludeCategories) Icons.Default.Close else Icons.Default.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            } else null,
+                            label = {
+                                Text(
+                                    text = cat.displayName,
+                                    textDecoration = if (draft.excludeCategories && isSelected) TextDecoration.LineThrough else TextDecoration.None
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onApply(draft) }) {
+                Text("应用筛选")
             }
         },
         dismissButton = {

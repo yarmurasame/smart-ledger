@@ -13,16 +13,23 @@ import com.smartledger.app.domain.parser.ParsedTransaction
 import com.smartledger.app.ui.DateScope
 import com.smartledger.app.ui.DateScopeMode
 import com.smartledger.app.ui.FilterState
+import com.smartledger.app.ui.MultiMonthFilterState
 import com.smartledger.app.ui.SourceFilter
 import com.smartledger.app.ui.buildCounterpartySuggestions
 import com.smartledger.app.ui.buildDailySummariesForMonth
 import com.smartledger.app.ui.buildDateTimeTimestampMs
+import com.smartledger.app.ui.canShiftScopeForward
+import com.smartledger.app.ui.clampDateToToday
+import com.smartledger.app.ui.clampYearMonthToCurrent
 import com.smartledger.app.ui.defaultManualDateForScope
 import com.smartledger.app.ui.manualDateToTimestampMs
 import com.smartledger.app.ui.manualYearMonthToTimestampMs
 import com.smartledger.app.ui.matchesLedgerFilter
+import com.smartledger.app.ui.matchesMultiMonthFilter
 import com.smartledger.app.ui.matchesSourceFilter
 import com.smartledger.app.ui.replaceDatePreserveClock
+import com.smartledger.app.ui.shiftDateScope
+import com.smartledger.app.ui.summarizeMonthsWithFilter
 import com.smartledger.app.ui.timestampToDateString
 import com.smartledger.app.ui.timestampToYearMonth
 import com.smartledger.app.domain.currency.CurrencyCode
@@ -968,5 +975,134 @@ class ParserAndExclusionTest {
         val moved = replaceDatePreserveClock(orig, "2026-10-15")
         assertEquals("2026-10-15", timestampToDateString(moved))
         assertEquals("2026-10", timestampToYearMonth(moved))
+    }
+
+    @Test
+    fun blockFuturePeriodNavigationAndClampDates() {
+        val today = "2026-12-11"
+        val maxYm = "2026-12"
+
+        assertEquals("2026-12-11", clampDateToToday("2026-12-25", today))
+        assertEquals("2026-12-05", clampDateToToday("2026-12-05", today))
+        assertEquals("2026-12", clampYearMonthToCurrent("2027-01", maxYm))
+        assertEquals("2026-11", clampYearMonthToCurrent("2026-11", maxYm))
+
+        // 按月：当前月禁止继续向未来翻页
+        val curMonthScope = DateScope(mode = DateScopeMode.MONTH, yearMonth = "2026-12")
+        assertFalse(canShiftScopeForward(curMonthScope, today))
+        val stayedMonth = shiftDateScope(curMonthScope, +1, today)
+        assertEquals("2026-12", stayedMonth.yearMonth)
+
+        // 按月：上月可以翻到当月，且结束日夹紧到今天
+        val prevMonthScope = DateScope(mode = DateScopeMode.MONTH, yearMonth = "2026-11")
+        assertTrue(canShiftScopeForward(prevMonthScope, today))
+        val movedToCurMonth = shiftDateScope(prevMonthScope, +1, today)
+        assertEquals("2026-12", movedToCurMonth.yearMonth)
+        assertEquals("2026-12-11", movedToCurMonth.endDate)
+
+        // 按单日：今天禁止继续向未来翻页
+        val todayScope = DateScope(mode = DateScopeMode.SINGLE_DAY, singleDate = "2026-12-11", yearMonth = "2026-12")
+        assertFalse(canShiftScopeForward(todayScope, today))
+        assertEquals("2026-12-11", shiftDateScope(todayScope, +1, today).singleDate)
+        assertEquals("2026-12-10", shiftDateScope(todayScope, -1, today).singleDate)
+
+        // 日期范围：向后平移若超出今天，右对齐夹紧到今天并保持跨度
+        val nearTodayRange = DateScope(
+            mode = DateScopeMode.DATE_RANGE,
+            startDate = "2026-12-05",
+            endDate = "2026-12-09",
+            yearMonth = "2026-12"
+        )
+        assertTrue(canShiftScopeForward(nearTodayRange, today))
+        val shiftedRange = shiftDateScope(nearTodayRange, +1, today)
+        assertEquals("2026-12-07", shiftedRange.startDate)
+        assertEquals("2026-12-11", shiftedRange.endDate)
+        assertFalse(canShiftScopeForward(shiftedRange, today))
+    }
+
+    @Test
+    fun multiMonthFilterSupportsIncludeExcludeAndSearch() {
+        val txs = listOf(
+            TransactionEntity(
+                id = 1L,
+                amountCents = 2000L,
+                type = TransactionType.EXPENSE,
+                category = ExpenseCategory.DINING,
+                source = TransactionSource.WECHAT_NOTIFICATION,
+                counterparty = "瑞幸咖啡",
+                note = "早茶",
+                timestamp = buildDateTimeTimestampMs("2026-11-10", 9, 0),
+                dedupKey = "k1"
+            ),
+            TransactionEntity(
+                id = 2L,
+                amountCents = 5000L,
+                type = TransactionType.EXPENSE,
+                category = ExpenseCategory.ENTERTAINMENT,
+                source = TransactionSource.ALIPAY_NOTIFICATION,
+                counterparty = "哔哩哔哩",
+                note = "大会员",
+                timestamp = buildDateTimeTimestampMs("2026-11-15", 12, 0),
+                dedupKey = "k2"
+            ),
+            TransactionEntity(
+                id = 3L,
+                amountCents = 3000L,
+                type = TransactionType.EXPENSE,
+                category = ExpenseCategory.DINING,
+                source = TransactionSource.ALIPAY_NOTIFICATION,
+                counterparty = "星巴克",
+                note = "下午茶",
+                timestamp = buildDateTimeTimestampMs("2026-12-02", 15, 0),
+                dedupKey = "k3"
+            ),
+            TransactionEntity(
+                id = 4L,
+                amountCents = 1000L,
+                type = TransactionType.INCOME,
+                category = ExpenseCategory.OTHER,
+                source = TransactionSource.WECHAT_NOTIFICATION,
+                counterparty = "退款AA",
+                note = "",
+                timestamp = buildDateTimeTimestampMs("2026-12-03", 16, 0),
+                dedupKey = "k4"
+            ),
+            TransactionEntity(
+                id = 5L,
+                amountCents = 9900L,
+                type = TransactionType.EXPENSE,
+                category = ExpenseCategory.DINING,
+                source = TransactionSource.WECHAT_NOTIFICATION,
+                counterparty = "已屏蔽商户",
+                note = "",
+                timestamp = buildDateTimeTimestampMs("2026-12-05", 10, 0),
+                isExcluded = true,
+                dedupKey = "k5"
+            )
+        )
+
+        // 1. 仅看餐饮美食：11月=2000，12月=3000（已排除的 9900 不计入有效支出），两月均值=2500
+        val diningOnly = MultiMonthFilterState(selectedCategories = setOf(ExpenseCategory.DINING))
+        val diningMap = summarizeMonthsWithFilter(txs, diningOnly)
+        assertEquals(2000L, diningMap["2026-11"]?.expenseCents)
+        assertEquals(3000L, diningMap["2026-12"]?.expenseCents)
+        assertEquals(9900L, diningMap["2026-12"]?.excludedExpenseCents)
+
+        // 2. 排除休闲娱乐 + 排除微信：只剩 12月 支付宝 星巴克 3000
+        val excludeFilter = MultiMonthFilterState(
+            selectedSources = setOf(SourceFilter.WECHAT),
+            excludeSources = true,
+            selectedCategories = setOf(ExpenseCategory.ENTERTAINMENT),
+            excludeCategories = true
+        )
+        val excludedMap = summarizeMonthsWithFilter(txs, excludeFilter)
+        assertNull(excludedMap["2026-11"])
+        assertEquals(3000L, excludedMap["2026-12"]?.expenseCents)
+
+        // 3. 关键词筛选：只匹配「咖啡」
+        val searchFilter = MultiMonthFilterState(searchQuery = "咖啡")
+        assertTrue(matchesMultiMonthFilter(txs[0], searchFilter))
+        assertFalse(matchesMultiMonthFilter(txs[1], searchFilter))
+        assertEquals(2000L, summarizeMonthsWithFilter(txs, searchFilter)["2026-11"]?.expenseCents)
     }
 }

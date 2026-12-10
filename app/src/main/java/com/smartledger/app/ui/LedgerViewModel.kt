@@ -104,6 +104,24 @@ data class FilterState(
     val hideExcluded: Boolean = false
 )
 
+data class MultiMonthFilterState(
+    val searchQuery: String = "",
+    val selectedSources: Set<SourceFilter> = emptySet(),
+    val excludeSources: Boolean = false,
+    val selectedCategories: Set<ExpenseCategory> = emptySet(),
+    val excludeCategories: Boolean = false
+) {
+    val isActive: Boolean
+        get() = searchQuery.isNotBlank() ||
+            selectedSources.isNotEmpty() ||
+            selectedCategories.isNotEmpty()
+
+    val activeConditionCount: Int
+        get() = (if (searchQuery.isNotBlank()) 1 else 0) +
+            (if (selectedSources.isNotEmpty()) 1 else 0) +
+            (if (selectedCategories.isNotEmpty()) 1 else 0)
+}
+
 data class CategoryStat(
     val category: ExpenseCategory,
     val amountCents: Long,
@@ -341,78 +359,69 @@ class LedgerViewModel(
 
     fun setDateScopeMode(mode: DateScopeMode) {
         val cur = dateScopeState.value
+        val today = currentDateString()
+        val maxYm = today.take(7)
         dateScopeState.value = when (mode) {
-            DateScopeMode.MONTH -> cur.copy(
-                mode = DateScopeMode.MONTH,
-                yearMonth = cur.effectiveYearMonth()
-            )
-            DateScopeMode.SINGLE_DAY -> cur.copy(mode = DateScopeMode.SINGLE_DAY)
-            DateScopeMode.DATE_RANGE -> cur.copy(mode = DateScopeMode.DATE_RANGE)
+            DateScopeMode.MONTH -> {
+                val safeYm = clampYearMonthToCurrent(cur.effectiveYearMonth(), maxYm)
+                cur.copy(
+                    mode = DateScopeMode.MONTH,
+                    yearMonth = safeYm,
+                    startDate = firstDayOfMonthString(safeYm),
+                    endDate = clampDateToToday(lastDayOfMonthString(safeYm), today)
+                )
+            }
+            DateScopeMode.SINGLE_DAY -> {
+                val safeDay = clampDateToToday(cur.singleDate, today)
+                cur.copy(
+                    mode = DateScopeMode.SINGLE_DAY,
+                    singleDate = safeDay,
+                    yearMonth = safeDay.take(7)
+                )
+            }
+            DateScopeMode.DATE_RANGE -> {
+                val safeEnd = clampDateToToday(cur.endDate, today)
+                val safeStart = clampDateToToday(cur.startDate, safeEnd)
+                cur.copy(
+                    mode = DateScopeMode.DATE_RANGE,
+                    startDate = safeStart,
+                    endDate = safeEnd,
+                    yearMonth = safeEnd.take(7)
+                )
+            }
         }
     }
 
     fun shiftPeriod(delta: Int) {
         val cur = dateScopeState.value
-        when (cur.mode) {
-            DateScopeMode.MONTH -> shiftMonth(delta)
-            DateScopeMode.SINGLE_DAY -> {
-                val nextDate = shiftDateString(cur.singleDate, delta)
-                dateScopeState.value = cur.copy(
-                    singleDate = nextDate,
-                    yearMonth = nextDate.take(7)
-                )
-            }
-            DateScopeMode.DATE_RANGE -> {
-                val span = resolveDateScopeBounds(cur).third.coerceAtLeast(1)
-                val step = span * delta
-                val nextStart = shiftDateString(cur.startDate, step)
-                val nextEnd = shiftDateString(cur.endDate, step)
-                dateScopeState.value = cur.copy(
-                    startDate = nextStart,
-                    endDate = nextEnd,
-                    yearMonth = nextEnd.take(7)
-                )
-            }
-        }
+        dateScopeState.value = shiftDateScope(cur, delta, currentDateString())
     }
 
     fun shiftMonth(delta: Int) {
-        val cur = dateScopeState.value
-        val parts = cur.yearMonth.split("-")
-        val year = parts.getOrNull(0)?.toIntOrNull() ?: return
-        val month = parts.getOrNull(1)?.toIntOrNull() ?: return
-        val cal = Calendar.getInstance().apply {
-            set(Calendar.YEAR, year)
-            set(Calendar.MONTH, month - 1)
-            set(Calendar.DAY_OF_MONTH, 1)
-            add(Calendar.MONTH, delta)
-        }
-        val nextYm = "%04d-%02d".format(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1)
-        dateScopeState.value = cur.copy(
-            mode = DateScopeMode.MONTH,
-            yearMonth = nextYm,
-            startDate = firstDayOfMonthString(nextYm),
-            endDate = lastDayOfMonthString(nextYm)
-        )
+        val cur = dateScopeState.value.copy(mode = DateScopeMode.MONTH)
+        dateScopeState.value = shiftDateScope(cur, delta, currentDateString())
     }
 
     fun selectMonth(yearMonth: String) {
         if (Regex("^\\d{4}-\\d{2}$").matches(yearMonth)) {
+            val today = currentDateString()
+            val safeYm = clampYearMonthToCurrent(yearMonth, today.take(7))
             dateScopeState.value = dateScopeState.value.copy(
                 mode = DateScopeMode.MONTH,
-                yearMonth = yearMonth,
-                startDate = firstDayOfMonthString(yearMonth),
-                endDate = lastDayOfMonthString(yearMonth)
+                yearMonth = safeYm,
+                startDate = firstDayOfMonthString(safeYm),
+                endDate = clampDateToToday(lastDayOfMonthString(safeYm), today)
             )
         }
     }
 
     fun selectSingleDate(dateStr: String) {
         if (Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(dateStr)) {
+            val safeDate = clampDateToToday(dateStr, currentDateString())
             dateScopeState.value = dateScopeState.value.copy(
                 mode = DateScopeMode.SINGLE_DAY,
-                singleDate = dateStr,
-                yearMonth = dateStr.take(7)
+                singleDate = safeDate,
+                yearMonth = safeDate.take(7)
             )
         }
     }
@@ -420,10 +429,13 @@ class LedgerViewModel(
     fun selectDateRange(startDateStr: String, endDateStr: String) {
         val dateRegex = Regex("^\\d{4}-\\d{2}-\\d{2}$")
         if (!dateRegex.matches(startDateStr) || !dateRegex.matches(endDateStr)) return
-        val (orderedStart, orderedEnd) = if (startDateStr <= endDateStr) {
-            startDateStr to endDateStr
+        val today = currentDateString()
+        val clampedStart = clampDateToToday(startDateStr, today)
+        val clampedEnd = clampDateToToday(endDateStr, today)
+        val (orderedStart, orderedEnd) = if (clampedStart <= clampedEnd) {
+            clampedStart to clampedEnd
         } else {
-            endDateStr to startDateStr
+            clampedEnd to clampedStart
         }
         dateScopeState.value = dateScopeState.value.copy(
             mode = DateScopeMode.DATE_RANGE,
@@ -1371,6 +1383,82 @@ fun buildDateTimeTimestampMs(
     return cal.timeInMillis
 }
 
+fun clampYearMonthToCurrent(
+    yearMonth: String,
+    maxYearMonth: String = currentYearMonth()
+): String {
+    if (!Regex("^\\d{4}-\\d{2}$").matches(yearMonth)) return maxYearMonth
+    return if (yearMonth > maxYearMonth) maxYearMonth else yearMonth
+}
+
+fun clampDateToToday(
+    dateStr: String,
+    today: String = currentDateString()
+): String {
+    if (!Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(dateStr)) return today
+    return if (dateStr > today) today else dateStr
+}
+
+fun canShiftScopeForward(
+    scope: DateScope,
+    today: String = currentDateString()
+): Boolean {
+    val todayYm = today.take(7)
+    return when (scope.mode) {
+        DateScopeMode.MONTH -> scope.yearMonth < todayYm
+        DateScopeMode.SINGLE_DAY -> scope.singleDate < today
+        DateScopeMode.DATE_RANGE -> scope.endDate < today
+    }
+}
+
+fun shiftDateScope(
+    scope: DateScope,
+    delta: Int,
+    today: String = currentDateString()
+): DateScope {
+    if (delta == 0) return scope
+    val todayYm = today.take(7)
+    return when (scope.mode) {
+        DateScopeMode.MONTH -> {
+            if (delta > 0 && scope.yearMonth >= todayYm) return scope
+            val nextYm = clampYearMonthToCurrent(shiftYearMonth(scope.yearMonth, delta), todayYm)
+            scope.copy(
+                mode = DateScopeMode.MONTH,
+                yearMonth = nextYm,
+                startDate = firstDayOfMonthString(nextYm),
+                endDate = clampDateToToday(lastDayOfMonthString(nextYm), today)
+            )
+        }
+        DateScopeMode.SINGLE_DAY -> {
+            if (delta > 0 && scope.singleDate >= today) return scope
+            val nextDate = clampDateToToday(shiftDateString(scope.singleDate, delta), today)
+            scope.copy(
+                mode = DateScopeMode.SINGLE_DAY,
+                singleDate = nextDate,
+                yearMonth = nextDate.take(7)
+            )
+        }
+        DateScopeMode.DATE_RANGE -> {
+            if (delta > 0 && scope.endDate >= today) return scope
+            val span = resolveDateScopeBounds(scope).third.coerceAtLeast(1)
+            val step = span * delta
+            val rawStart = shiftDateString(scope.startDate, step)
+            val rawEnd = shiftDateString(scope.endDate, step)
+            val (nextStart, nextEnd) = if (rawEnd > today) {
+                shiftDateString(today, -(span - 1)) to today
+            } else {
+                rawStart to rawEnd
+            }
+            scope.copy(
+                mode = DateScopeMode.DATE_RANGE,
+                startDate = nextStart,
+                endDate = nextEnd,
+                yearMonth = nextEnd.take(7)
+            )
+        }
+    }
+}
+
 fun matchesSourceFilter(source: TransactionSource, filter: SourceFilter): Boolean {
     return when (filter) {
         SourceFilter.WECHAT -> source == TransactionSource.WECHAT_NOTIFICATION || source == TransactionSource.WECHAT_BILL_IMPORT
@@ -1413,6 +1501,58 @@ fun matchesLedgerFilter(tx: TransactionEntity, filter: FilterState): Boolean {
         if (!hit) return false
     }
     return true
+}
+
+fun matchesMultiMonthFilter(tx: TransactionEntity, filter: MultiMonthFilterState): Boolean {
+    if (filter.selectedSources.isNotEmpty()) {
+        val matchedAnySource = filter.selectedSources.any { matchesSourceFilter(tx.source, it) }
+        if (filter.excludeSources) {
+            if (matchedAnySource) return false
+        } else {
+            if (!matchedAnySource) return false
+        }
+    }
+    if (filter.selectedCategories.isNotEmpty()) {
+        val matchedCategory = tx.category in filter.selectedCategories
+        if (filter.excludeCategories) {
+            if (matchedCategory) return false
+        } else {
+            if (!matchedCategory) return false
+        }
+    }
+    if (filter.searchQuery.isNotBlank()) {
+        val q = filter.searchQuery.trim()
+        val hit = tx.counterparty.contains(q, ignoreCase = true) ||
+            tx.note.contains(q, ignoreCase = true) ||
+            (tx.bankName?.contains(q, ignoreCase = true) == true)
+        if (!hit) return false
+    }
+    return true
+}
+
+fun summarizeMonthsWithFilter(
+    transactions: List<TransactionEntity>,
+    filter: MultiMonthFilterState
+): Map<String, MonthlySummary> {
+    return transactions
+        .asSequence()
+        .filter { matchesMultiMonthFilter(it, filter) }
+        .groupBy { timestampToYearMonth(it.timestamp) }
+        .mapValues { (monthKey, list) ->
+            val exp = list.filter { it.type == TransactionType.EXPENSE && !it.isExcluded }
+                .sumOf { it.amountCents }
+            val inc = list.filter { it.type == TransactionType.INCOME && !it.isExcluded }
+                .sumOf { it.amountCents }
+            val exc = list.filter { it.type == TransactionType.EXPENSE && it.isExcluded }
+                .sumOf { it.amountCents }
+            MonthlySummary(
+                yearMonth = monthKey,
+                expenseCents = exp,
+                incomeCents = inc,
+                excludedExpenseCents = exc,
+                txCount = list.size
+            )
+        }
 }
 
 private fun resolveDateScopeBounds(scope: DateScope): Triple<Long, Long, Int> {

@@ -29,6 +29,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
@@ -59,10 +61,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -88,6 +90,7 @@ import com.smartledger.app.ui.screens.RulesAndSettingsScreen
 import com.smartledger.app.ui.screens.StatsScreen
 import com.smartledger.app.ui.screens.TransactionsScreen
 import com.smartledger.app.ui.theme.SmartLedgerTheme
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val viewModel: LedgerViewModel by viewModels {
@@ -133,7 +136,15 @@ private fun SmartLedgerRoot(
     val exchangeRateState by viewModel.exchangeRateState.collectAsStateWithLifecycle()
     val securityState by SecurityPreferences.state.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
-    var currentTab by rememberSaveable { mutableIntStateOf(0) }
+    val coroutineScope = rememberCoroutineScope()
+    val tabs = remember {
+        listOf(
+            Triple("流水", Icons.AutoMirrored.Filled.ReceiptLong, "星记账 · 账单流水"),
+            Triple("统计", Icons.Default.BarChart, "星记账 · 统计与预算"),
+            Triple("采集与排除", Icons.Default.Tune, "星记账 · 采集与排除规则")
+        )
+    }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { tabs.size })
 
     var notificationAccessEnabled by remember { mutableStateOf(isNotificationListenerEnabled(context)) }
     var accessibilityEnabled by remember { mutableStateOf(PaymentAccessibilityService.isEnabledInSettings(context)) }
@@ -253,23 +264,21 @@ private fun SmartLedgerRoot(
         }
     }
 
-    val tabs = listOf(
-        Triple("流水", Icons.AutoMirrored.Filled.ReceiptLong, "星记账 · 账单流水"),
-        Triple("统计", Icons.Default.BarChart, "星记账 · 统计与预算"),
-        Triple("采集与排除", Icons.Default.Tune, "星记账 · 采集与排除规则")
-    )
-
     Scaffold(
         topBar = {
-            TopAppBar(title = { Text(tabs[currentTab].third) })
+            TopAppBar(title = { Text(tabs[pagerState.currentPage].third) })
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             NavigationBar {
                 tabs.forEachIndexed { index, (label, icon, _) ->
                     NavigationBarItem(
-                        selected = currentTab == index,
-                        onClick = { currentTab = index },
+                        selected = pagerState.currentPage == index,
+                        onClick = {
+                            if (pagerState.currentPage != index) {
+                                coroutineScope.launch { pagerState.animateScrollToPage(index) }
+                            }
+                        },
                         icon = {
                             if (index == 0 && uiState.pendingDuplicates.isNotEmpty()) {
                                 BadgedBox(
@@ -289,8 +298,15 @@ private fun SmartLedgerRoot(
             }
         }
     ) { innerPadding ->
-        Box(modifier = Modifier.padding(innerPadding)) {
-            when (currentTab) {
+        HorizontalPager(
+            state = pagerState,
+            beyondViewportPageCount = 1,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) { page ->
+            Box(modifier = Modifier.fillMaxSize()) {
+                when (page) {
                 0 -> TransactionsScreen(
                     state = uiState,
                     exchangeRates = exchangeRateState.snapshot,
@@ -333,11 +349,11 @@ private fun SmartLedgerRoot(
                     onSaveBudget = viewModel::saveBudget,
                     onJumpToMonth = { ym ->
                         viewModel.selectMonth(ym)
-                        currentTab = 0
+                        coroutineScope.launch { pagerState.animateScrollToPage(0) }
                     },
                     onJumpToDate = { dateStr ->
                         viewModel.selectSingleDate(dateStr)
-                        currentTab = 0
+                        coroutineScope.launch { pagerState.animateScrollToPage(0) }
                     },
                     onApplyCategoryToCounterparty = viewModel::applyCategoryToCounterparty
                 )
@@ -466,6 +482,7 @@ private fun SmartLedgerRoot(
                     },
                     onCheckUpdateNow = { viewModel.checkForUpdate(context, manual = true) }
                 )
+                }
             }
         }
     }

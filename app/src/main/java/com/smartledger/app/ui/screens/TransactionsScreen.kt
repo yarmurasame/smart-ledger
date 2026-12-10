@@ -90,6 +90,8 @@ import com.smartledger.app.ui.SourceFilter
 import com.smartledger.app.ui.TypeFilter
 import com.smartledger.app.ui.buildCounterpartySuggestions
 import com.smartledger.app.ui.buildDateTimeTimestampMs
+import com.smartledger.app.ui.canShiftScopeForward
+import com.smartledger.app.ui.clampYearMonthToCurrent
 import com.smartledger.app.ui.components.LedgerDateRangeDialog
 import com.smartledger.app.ui.components.LedgerSingleDatePickerDialog
 import com.smartledger.app.ui.currentDateString
@@ -912,7 +914,11 @@ private fun PeriodSummaryCard(
                         )
                     }
                 }
-                IconButton(onClick = { onShiftPeriod(1) }) {
+                val canShiftForward = canShiftScopeForward(scope)
+                IconButton(
+                    onClick = { onShiftPeriod(1) },
+                    enabled = canShiftForward
+                ) {
                     Icon(Icons.Default.ChevronRight, contentDescription = "下一周期")
                 }
             }
@@ -1021,8 +1027,10 @@ private fun YearCalendarOverviewDialog(
     onDismiss: () -> Unit,
     onSelectMonth: (String) -> Unit
 ) {
-    val initialYear = currentYearMonth.substringBefore("-").toIntOrNull() ?: 2026
-    var displayYear by remember(currentYearMonth) { mutableIntStateOf(initialYear) }
+    val maxYearMonth = remember { currentYearMonth() }
+    val maxYear = remember(maxYearMonth) { maxYearMonth.substringBefore("-").toIntOrNull() ?: 2026 }
+    val initialYear = (currentYearMonth.substringBefore("-").toIntOrNull() ?: maxYear).coerceAtMost(maxYear)
+    var displayYear by remember(currentYearMonth, maxYear) { mutableIntStateOf(initialYear) }
 
     val yearSummaries = (1..12).map { m ->
         val ym = "%04d-%02d".format(displayYear, m)
@@ -1048,7 +1056,10 @@ private fun YearCalendarOverviewDialog(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
-                IconButton(onClick = { displayYear++ }) {
+                IconButton(
+                    onClick = { if (displayYear < maxYear) displayYear++ },
+                    enabled = displayYear < maxYear
+                ) {
                     Icon(Icons.Default.ChevronRight, contentDescription = "下一年")
                 }
             }
@@ -1094,13 +1105,16 @@ private fun YearCalendarOverviewDialog(
                             val summary = monthlySummaries[ym]
                             val isSelected = ym == currentYearMonth
                             val hasData = (summary?.txCount ?: 0) > 0
+                            val isFuture = ym > maxYearMonth
 
                             Surface(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clickable { onSelectMonth(ym) },
+                                    .alpha(if (isFuture) 0.42f else 1f)
+                                    .clickable(enabled = !isFuture) { onSelectMonth(ym) },
                                 shape = RoundedCornerShape(12.dp),
                                 color = when {
+                                    isFuture -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
                                     isSelected -> MaterialTheme.colorScheme.primaryContainer
                                     hasData -> MaterialTheme.colorScheme.surfaceVariant
                                     else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
@@ -1120,13 +1134,13 @@ private fun YearCalendarOverviewDialog(
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
-                                        text = if (hasData) "¥${formatCompactCents(summary!!.expenseCents)}" else "—",
+                                        text = if (!isFuture && hasData) "¥${formatCompactCents(summary!!.expenseCents)}" else "—",
                                         style = MaterialTheme.typography.labelSmall,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        color = if (hasData) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = if (!isFuture && hasData) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    if (summary != null && summary.incomeCents > 0L) {
+                                    if (!isFuture && summary != null && summary.incomeCents > 0L) {
                                         Text(
                                             text = "+${formatCompactCents(summary.incomeCents)}",
                                             style = MaterialTheme.typography.labelSmall,
@@ -1135,7 +1149,11 @@ private fun YearCalendarOverviewDialog(
                                         )
                                     } else {
                                         Text(
-                                            text = if (hasData) "${summary!!.txCount}笔" else "无记录",
+                                            text = when {
+                                                isFuture -> "未到来"
+                                                hasData -> "${summary!!.txCount}笔"
+                                                else -> "无记录"
+                                            },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1
@@ -1847,8 +1865,9 @@ private fun EditTransactionTimeDialog(
                         )
                     }
                 } else {
+                    val maxYm = remember { currentYearMonth() }
                     val ymParts = selectedYearMonth.split("-")
-                    val ymYear = ymParts.getOrNull(0)?.toIntOrNull() ?: currentYearMonth().substring(0, 4).toInt()
+                    val ymYear = ymParts.getOrNull(0)?.toIntOrNull() ?: maxYm.substring(0, 4).toInt()
                     val ymMonth = ymParts.getOrNull(1)?.toIntOrNull() ?: 1
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -1871,7 +1890,15 @@ private fun EditTransactionTimeDialog(
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
-                            IconButton(onClick = { selectedYearMonth = shiftYearMonth(selectedYearMonth, 1) }) {
+                            IconButton(
+                                onClick = {
+                                    selectedYearMonth = clampYearMonthToCurrent(
+                                        shiftYearMonth(selectedYearMonth, 1),
+                                        maxYm
+                                    )
+                                },
+                                enabled = selectedYearMonth < maxYm
+                            ) {
                                 Icon(Icons.Default.ChevronRight, contentDescription = "下个月")
                             }
                         }
@@ -1884,9 +1911,11 @@ private fun EditTransactionTimeDialog(
                     ) {
                         (1..12).forEach { m ->
                             val candidate = "%04d-%02d".format(ymYear, m)
+                            val allowed = candidate <= maxYm
                             FilterChip(
                                 selected = candidate == selectedYearMonth,
-                                onClick = { selectedYearMonth = candidate },
+                                enabled = allowed,
+                                onClick = { if (allowed) selectedYearMonth = candidate },
                                 label = { Text("${m}月") }
                             )
                         }
@@ -2082,8 +2111,9 @@ private fun AddManualTransactionDialog(
                                 )
                             }
                         } else {
+                            val maxYm = remember { currentYearMonth() }
                             val ymParts = selectedYearMonth.split("-")
-                            val ymYear = ymParts.getOrNull(0)?.toIntOrNull() ?: currentYearMonth().substring(0, 4).toInt()
+                            val ymYear = ymParts.getOrNull(0)?.toIntOrNull() ?: maxYm.substring(0, 4).toInt()
                             val ymMonth = ymParts.getOrNull(1)?.toIntOrNull() ?: 1
 
                             Surface(
@@ -2107,7 +2137,15 @@ private fun AddManualTransactionDialog(
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold
                                     )
-                                    IconButton(onClick = { selectedYearMonth = shiftYearMonth(selectedYearMonth, 1) }) {
+                                    IconButton(
+                                        onClick = {
+                                            selectedYearMonth = clampYearMonthToCurrent(
+                                                shiftYearMonth(selectedYearMonth, 1),
+                                                maxYm
+                                            )
+                                        },
+                                        enabled = selectedYearMonth < maxYm
+                                    ) {
                                         Icon(Icons.Default.ChevronRight, contentDescription = "下个月")
                                     }
                                 }
@@ -2119,14 +2157,16 @@ private fun AddManualTransactionDialog(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 AssistChip(
-                                    onClick = { selectedYearMonth = currentYearMonth() },
+                                    onClick = { selectedYearMonth = maxYm },
                                     label = { Text("本月") }
                                 )
                                 (1..12).forEach { m ->
                                     val candidate = "%04d-%02d".format(ymYear, m)
+                                    val allowed = candidate <= maxYm
                                     FilterChip(
                                         selected = candidate == selectedYearMonth,
-                                        onClick = { selectedYearMonth = candidate },
+                                        enabled = allowed,
+                                        onClick = { if (allowed) selectedYearMonth = candidate },
                                         label = { Text("${m}月") }
                                     )
                                 }
