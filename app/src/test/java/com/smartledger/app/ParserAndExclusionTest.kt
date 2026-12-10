@@ -10,11 +10,16 @@ import com.smartledger.app.data.model.TransactionSource
 import com.smartledger.app.data.model.TransactionType
 import com.smartledger.app.data.repository.LedgerRepository
 import com.smartledger.app.domain.parser.ParsedTransaction
+import com.smartledger.app.ui.AppSection
 import com.smartledger.app.ui.DateScope
 import com.smartledger.app.ui.DateScopeMode
 import com.smartledger.app.ui.FilterState
 import com.smartledger.app.ui.MultiMonthFilterState
+import com.smartledger.app.ui.SectionGroup
+import com.smartledger.app.ui.SectionPreferences
+import com.smartledger.app.ui.SectionVisibilityState
 import com.smartledger.app.ui.SourceFilter
+import com.smartledger.app.ui.buildCounterpartyHistorySummary
 import com.smartledger.app.ui.buildCounterpartySuggestions
 import com.smartledger.app.ui.buildDailySummariesForMonth
 import com.smartledger.app.ui.buildDateTimeTimestampMs
@@ -1104,5 +1109,108 @@ class ParserAndExclusionTest {
         assertTrue(matchesMultiMonthFilter(txs[0], searchFilter))
         assertFalse(matchesMultiMonthFilter(txs[1], searchFilter))
         assertEquals(2000L, summarizeMonthsWithFilter(txs, searchFilter)["2026-11"]?.expenseCents)
+    }
+
+    @Test
+    fun sectionPreferencesToggleResetAndSerialize() {
+        val defaultState = SectionVisibilityState()
+        assertTrue(defaultState.isVisible(AppSection.STATS_MONTHLY_CHART))
+        assertFalse(defaultState.isVisible(AppSection.STATS_BUDGET))
+        assertTrue(defaultState.isVisible(AppSection.MORE_CAPTURE_IMPORT))
+        assertFalse(defaultState.isVisible(AppSection.MORE_SIMULATOR))
+
+        val customized = defaultState
+            .setVisible(AppSection.STATS_BUDGET, true)
+            .setVisible(AppSection.STATS_MONTHLY_CHART, false)
+            .setVisible(AppSection.MORE_SIMULATOR, true)
+
+        assertTrue(customized.isVisible(AppSection.STATS_BUDGET))
+        assertFalse(customized.isVisible(AppSection.STATS_MONTHLY_CHART))
+        assertTrue(customized.isVisible(AppSection.MORE_SIMULATOR))
+
+        // 序列化与反序列化保持一致，忽略未知键
+        val encoded = SectionPreferences.serializeVisibleKeys(customized.visibleSections) + "unknown_key"
+        val restored = SectionPreferences.parseVisibleKeys(encoded)
+        assertEquals(customized.visibleSections, restored)
+
+        // 仅重置统计页分组，不影响更多页已修改的偏好
+        val resetStatsOnly = customized.resetGroup(SectionGroup.STATS)
+        assertTrue(resetStatsOnly.isVisible(AppSection.STATS_MONTHLY_CHART))
+        assertFalse(resetStatsOnly.isVisible(AppSection.STATS_BUDGET))
+        assertTrue(resetStatsOnly.isVisible(AppSection.MORE_SIMULATOR))
+    }
+
+    @Test
+    fun counterpartyHistorySummaryAggregatesMultipleRecords() {
+        val t1 = buildDateTimeTimestampMs("2026-10-05", 10, 0)
+        val t2 = buildDateTimeTimestampMs("2026-11-12", 14, 30)
+        val t3 = buildDateTimeTimestampMs("2026-12-09", 18, 20)
+        val t4 = buildDateTimeTimestampMs("2026-12-10", 9, 15)
+
+        val all = listOf(
+            TransactionEntity(
+                id = 1L,
+                amountCents = 1980L,
+                type = TransactionType.EXPENSE,
+                category = ExpenseCategory.DINING,
+                source = TransactionSource.WECHAT_NOTIFICATION,
+                counterparty = "瑞幸咖啡",
+                timestamp = t1,
+                dedupKey = "c1"
+            ),
+            TransactionEntity(
+                id = 2L,
+                amountCents = 2420L,
+                type = TransactionType.EXPENSE,
+                category = ExpenseCategory.DINING,
+                source = TransactionSource.ALIPAY_NOTIFICATION,
+                counterparty = " 瑞幸咖啡 ",
+                timestamp = t3,
+                dedupKey = "c2"
+            ),
+            TransactionEntity(
+                id = 3L,
+                amountCents = 500L,
+                type = TransactionType.INCOME,
+                category = ExpenseCategory.OTHER,
+                source = TransactionSource.WECHAT_NOTIFICATION,
+                counterparty = "瑞幸咖啡",
+                timestamp = t2,
+                dedupKey = "c3"
+            ),
+            TransactionEntity(
+                id = 4L,
+                amountCents = 3000L,
+                type = TransactionType.EXPENSE,
+                category = ExpenseCategory.DINING,
+                source = TransactionSource.MANUAL,
+                counterparty = "瑞幸咖啡",
+                timestamp = t4,
+                isExcluded = true,
+                dedupKey = "c4"
+            ),
+            TransactionEntity(
+                id = 5L,
+                amountCents = 8800L,
+                type = TransactionType.EXPENSE,
+                category = ExpenseCategory.SHOPPING,
+                source = TransactionSource.WECHAT_NOTIFICATION,
+                counterparty = "星巴克",
+                timestamp = t4,
+                dedupKey = "c5"
+            )
+        )
+
+        val summary = buildCounterpartyHistorySummary("瑞幸咖啡", all)
+        assertEquals(4, summary.totalCount)
+        assertEquals(2, summary.validExpenseCount)
+        assertEquals(4400L, summary.validExpenseCents)
+        assertEquals(2200L, summary.avgExpenseCents)
+        assertEquals(500L, summary.validIncomeCents)
+        assertEquals(1, summary.excludedCount)
+        assertEquals(t1, summary.firstTimestampMs)
+        assertEquals(t4, summary.lastTimestampMs)
+        // 默认按时间倒序排列
+        assertEquals(listOf(4L, 2L, 3L, 1L), summary.records.map { it.id })
     }
 }

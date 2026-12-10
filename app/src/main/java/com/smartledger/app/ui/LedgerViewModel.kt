@@ -1607,6 +1607,50 @@ data class CounterpartySuggestion(
     val lastTimestamp: Long
 )
 
+data class CounterpartyHistorySummary(
+    val counterparty: String,
+    val records: List<TransactionEntity>,
+    val totalCount: Int,
+    val validExpenseCents: Long,
+    val validExpenseCount: Int,
+    val avgExpenseCents: Long,
+    val validIncomeCents: Long,
+    val excludedCount: Int,
+    val firstTimestampMs: Long?,
+    val lastTimestampMs: Long?
+)
+
+/**
+ * 汇总同一收款对象的全部历史交易记录（大小写不敏感、自动去除首尾空格）。
+ */
+fun buildCounterpartyHistorySummary(
+    counterparty: String,
+    allTransactions: List<TransactionEntity>
+): CounterpartyHistorySummary {
+    val target = counterparty.trim()
+    val matched = allTransactions
+        .filter { it.counterparty.trim().equals(target, ignoreCase = true) }
+        .sortedByDescending { it.timestamp }
+    val validExpenses = matched.filter { it.type == TransactionType.EXPENSE && !it.isExcluded }
+    val validIncome = matched.filter { it.type == TransactionType.INCOME && !it.isExcluded }
+    val totalExp = validExpenses.sumOf { it.amountCents }
+    val avgExp = if (validExpenses.isNotEmpty()) totalExp / validExpenses.size else 0L
+    val totalInc = validIncome.sumOf { it.amountCents }
+    val excludedCnt = matched.count { it.isExcluded }
+    return CounterpartyHistorySummary(
+        counterparty = target,
+        records = matched,
+        totalCount = matched.size,
+        validExpenseCents = totalExp,
+        validExpenseCount = validExpenses.size,
+        avgExpenseCents = avgExp,
+        validIncomeCents = totalInc,
+        excludedCount = excludedCnt,
+        firstTimestampMs = matched.minOfOrNull { it.timestamp },
+        lastTimestampMs = matched.maxOfOrNull { it.timestamp }
+    )
+}
+
 /**
  * 为手动记账的「收款对象」生成历史商户匹配建议：
  * - 汇总历史流水与收款方固定分类规则；

@@ -1,5 +1,6 @@
 package com.smartledger.app.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -35,6 +36,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -92,8 +95,10 @@ import com.smartledger.app.ui.buildCounterpartySuggestions
 import com.smartledger.app.ui.buildDateTimeTimestampMs
 import com.smartledger.app.ui.canShiftScopeForward
 import com.smartledger.app.ui.clampYearMonthToCurrent
+import com.smartledger.app.ui.components.CounterpartyHistoryDialog
 import com.smartledger.app.ui.components.LedgerDateRangeDialog
 import com.smartledger.app.ui.components.LedgerSingleDatePickerDialog
+import com.smartledger.app.ui.components.YearCalendarOverviewDialog
 import com.smartledger.app.ui.currentDateString
 import com.smartledger.app.ui.currentYearMonth
 import com.smartledger.app.ui.dateDaysAgoString
@@ -149,6 +154,8 @@ fun TransactionsScreen(
     var showDateRangeDialog by remember { mutableStateOf(false) }
     var showPendingDuplicatesDialog by remember { mutableStateOf(false) }
     var selectedTxId by remember { mutableStateOf<Long?>(null) }
+    var historyCounterparty by remember { mutableStateOf<String?>(null) }
+    var showFilterPanel by remember { mutableStateOf(false) }
 
     var selectionMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(emptySet<Long>()) }
@@ -172,6 +179,11 @@ fun TransactionsScreen(
         state.filter.selectedSources.isNotEmpty() ||
         state.filter.selectedCategories.isNotEmpty() ||
         state.filter.hideExcluded
+
+    val filterChipConditionCount = (if (state.filter.typeFilter != TypeFilter.ALL) 1 else 0) +
+        (if (state.filter.selectedSources.isNotEmpty()) 1 else 0) +
+        (if (state.filter.selectedCategories.isNotEmpty()) 1 else 0) +
+        (if (state.filter.hideExcluded) 1 else 0)
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -248,162 +260,182 @@ fun TransactionsScreen(
             }
 
             item {
-                OutlinedTextField(
-                    value = state.filter.searchQuery,
-                    onValueChange = onSearchChange,
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    placeholder = { Text("搜索收款对象、商户或备注...") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    shape = RoundedCornerShape(14.dp)
-                )
-            }
-
-            // 收支类型筛选行（支持一键只看收入 / 仅支出）
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TypeFilter.entries.forEach { tf ->
-                        FilterChip(
-                            selected = state.filter.typeFilter == tf,
-                            onClick = { onTypeFilterChange(tf) },
-                            label = { Text(tf.label) }
-                        )
-                    }
+                    OutlinedTextField(
+                        value = state.filter.searchQuery,
+                        onValueChange = onSearchChange,
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        placeholder = { Text("搜索收款对象、商户或备注...") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        shape = RoundedCornerShape(14.dp)
+                    )
                     FilterChip(
-                        selected = state.filter.hideExcluded,
-                        onClick = onToggleHideExcluded,
-                        label = { Text("隐藏不计入") }
+                        selected = showFilterPanel || filterChipConditionCount > 0,
+                        onClick = { showFilterPanel = !showFilterPanel },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.FilterList,
+                                contentDescription = "展开或折叠筛选条件",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = if (filterChipConditionCount > 0) "筛选($filterChipConditionCount)" else "筛选",
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     )
                 }
             }
 
-            // 渠道多选行（支持包含 / 排除模式一键切换）
+            // 可折叠筛选面板（默认折叠以保持流水页清爽，点右侧「筛选」展开）
             item {
-                val isExclude = state.filter.excludeSources
-                val excludeChipColors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.errorContainer,
-                    selectedLabelColor = MaterialTheme.colorScheme.onErrorContainer,
-                    selectedLeadingIconColor = MaterialTheme.colorScheme.error
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(
-                        selected = isExclude,
-                        onClick = onToggleSourceFilterMode,
-                        colors = excludeChipColors,
-                        leadingIcon = if (isExclude) {
-                            { Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                        } else null,
-                        label = { Text(if (isExclude) "排除模式" else "包含模式") }
-                    )
-                    FilterChip(
-                        selected = state.filter.selectedSources.isEmpty(),
-                        onClick = onClearSourceFilters,
-                        label = {
-                            val cnt = state.filter.selectedSources.size
-                            Text(
-                                when {
-                                    cnt == 0 -> "全部渠道"
-                                    isExclude -> "全部渠道 (已排除$cnt)"
-                                    else -> "全部渠道 (已选$cnt)"
-                                }
-                            )
-                        }
-                    )
-                    SourceFilter.entries.forEach { src ->
-                        val isSelected = src in state.filter.selectedSources
-                        FilterChip(
-                            selected = isSelected,
-                            onClick = { onToggleSourceFilter(src) },
-                            colors = if (isExclude) excludeChipColors else FilterChipDefaults.filterChipColors(),
-                            leadingIcon = if (isSelected) {
-                                {
-                                    Icon(
-                                        imageVector = if (isExclude) Icons.Default.Close else Icons.Default.Check,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            } else null,
-                            label = {
-                                Text(
-                                    text = src.label,
-                                    textDecoration = if (isExclude && isSelected) TextDecoration.LineThrough else TextDecoration.None
+                AnimatedVisibility(visible = showFilterPanel) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // 收支类型筛选行
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            TypeFilter.entries.forEach { tf ->
+                                FilterChip(
+                                    selected = state.filter.typeFilter == tf,
+                                    onClick = { onTypeFilterChange(tf) },
+                                    label = { Text(tf.label) }
                                 )
                             }
-                        )
-                    }
-                }
-            }
+                            FilterChip(
+                                selected = state.filter.hideExcluded,
+                                onClick = onToggleHideExcluded,
+                                label = { Text("隐藏不计入") }
+                            )
+                        }
 
-            // 分类多选行（支持包含 / 排除模式一键切换）
-            item {
-                val isExclude = state.filter.excludeCategories
-                val excludeChipColors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.errorContainer,
-                    selectedLabelColor = MaterialTheme.colorScheme.onErrorContainer,
-                    selectedLeadingIconColor = MaterialTheme.colorScheme.error
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(
-                        selected = isExclude,
-                        onClick = onToggleCategoryFilterMode,
-                        colors = excludeChipColors,
-                        leadingIcon = if (isExclude) {
-                            { Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                        } else null,
-                        label = { Text(if (isExclude) "排除模式" else "包含模式") }
-                    )
-                    FilterChip(
-                        selected = state.filter.selectedCategories.isEmpty(),
-                        onClick = onClearCategoryFilters,
-                        label = {
-                            val cnt = state.filter.selectedCategories.size
-                            Text(
-                                when {
-                                    cnt == 0 -> "全部分类"
-                                    isExclude -> "全部分类 (已排除$cnt)"
-                                    else -> "全部分类 (已选$cnt)"
-                                }
+                        // 渠道多选行（支持包含 / 排除模式一键切换）
+                        val isExcludeSrc = state.filter.excludeSources
+                        val excludeChipColors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.errorContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onErrorContainer,
+                            selectedLeadingIconColor = MaterialTheme.colorScheme.error
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = isExcludeSrc,
+                                onClick = onToggleSourceFilterMode,
+                                colors = excludeChipColors,
+                                leadingIcon = if (isExcludeSrc) {
+                                    { Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                } else null,
+                                label = { Text(if (isExcludeSrc) "排除模式" else "包含模式") }
                             )
-                        }
-                    )
-                    ExpenseCategory.entries.forEach { cat ->
-                        val isSelected = cat in state.filter.selectedCategories
-                        FilterChip(
-                            selected = isSelected,
-                            onClick = { onToggleCategoryFilter(cat) },
-                            colors = if (isExclude) excludeChipColors else FilterChipDefaults.filterChipColors(),
-                            leadingIcon = if (isSelected) {
-                                {
-                                    Icon(
-                                        imageVector = if (isExclude) Icons.Default.Close else Icons.Default.Check,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
+                            FilterChip(
+                                selected = state.filter.selectedSources.isEmpty(),
+                                onClick = onClearSourceFilters,
+                                label = {
+                                    val cnt = state.filter.selectedSources.size
+                                    Text(
+                                        when {
+                                            cnt == 0 -> "全部渠道"
+                                            isExcludeSrc -> "全部渠道 (已排除$cnt)"
+                                            else -> "全部渠道 (已选$cnt)"
+                                        }
                                     )
                                 }
-                            } else null,
-                            label = {
-                                Text(
-                                    text = cat.displayName,
-                                    textDecoration = if (isExclude && isSelected) TextDecoration.LineThrough else TextDecoration.None
+                            )
+                            SourceFilter.entries.forEach { src ->
+                                val isSelected = src in state.filter.selectedSources
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = { onToggleSourceFilter(src) },
+                                    colors = if (isExcludeSrc) excludeChipColors else FilterChipDefaults.filterChipColors(),
+                                    leadingIcon = if (isSelected) {
+                                        {
+                                            Icon(
+                                                imageVector = if (isExcludeSrc) Icons.Default.Close else Icons.Default.Check,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    } else null,
+                                    label = {
+                                        Text(
+                                            text = src.label,
+                                            textDecoration = if (isExcludeSrc && isSelected) TextDecoration.LineThrough else TextDecoration.None
+                                        )
+                                    }
                                 )
                             }
-                        )
+                        }
+
+                        // 分类多选行（支持包含 / 排除模式一键切换）
+                        val isExcludeCat = state.filter.excludeCategories
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = isExcludeCat,
+                                onClick = onToggleCategoryFilterMode,
+                                colors = excludeChipColors,
+                                leadingIcon = if (isExcludeCat) {
+                                    { Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                } else null,
+                                label = { Text(if (isExcludeCat) "排除模式" else "包含模式") }
+                            )
+                            FilterChip(
+                                selected = state.filter.selectedCategories.isEmpty(),
+                                onClick = onClearCategoryFilters,
+                                label = {
+                                    val cnt = state.filter.selectedCategories.size
+                                    Text(
+                                        when {
+                                            cnt == 0 -> "全部分类"
+                                            isExcludeCat -> "全部分类 (已排除$cnt)"
+                                            else -> "全部分类 (已选$cnt)"
+                                        }
+                                    )
+                                }
+                            )
+                            ExpenseCategory.entries.forEach { cat ->
+                                val isSelected = cat in state.filter.selectedCategories
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = { onToggleCategoryFilter(cat) },
+                                    colors = if (isExcludeCat) excludeChipColors else FilterChipDefaults.filterChipColors(),
+                                    leadingIcon = if (isSelected) {
+                                        {
+                                            Icon(
+                                                imageVector = if (isExcludeCat) Icons.Default.Close else Icons.Default.Check,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    } else null,
+                                    label = {
+                                        Text(
+                                            text = cat.displayName,
+                                            textDecoration = if (isExcludeCat && isSelected) TextDecoration.LineThrough else TextDecoration.None
+                                        )
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -719,9 +751,25 @@ fun TransactionsScreen(
             onApplyCategoryToAll = { cat, rememberRule ->
                 onApplyCategoryToCounterparty(tx.counterparty, cat, rememberRule)
             },
+            onViewSameCounterpartyRecords = {
+                selectedTxId = null
+                historyCounterparty = tx.counterparty
+            },
             onDelete = {
                 selectedTxId = null
                 txPendingSingleDelete = tx
+            }
+        )
+    }
+
+    historyCounterparty?.let { party ->
+        CounterpartyHistoryDialog(
+            counterparty = party,
+            allTransactions = state.allTransactions,
+            onDismiss = { historyCounterparty = null },
+            onSelectTransaction = { picked ->
+                historyCounterparty = null
+                selectedTxId = picked.id
             }
         )
     }
@@ -1021,169 +1069,6 @@ private fun PeriodSummaryCard(
 }
 
 @Composable
-private fun YearCalendarOverviewDialog(
-    currentYearMonth: String,
-    monthlySummaries: Map<String, MonthlySummary>,
-    onDismiss: () -> Unit,
-    onSelectMonth: (String) -> Unit
-) {
-    val maxYearMonth = remember { currentYearMonth() }
-    val maxYear = remember(maxYearMonth) { maxYearMonth.substringBefore("-").toIntOrNull() ?: 2026 }
-    val initialYear = (currentYearMonth.substringBefore("-").toIntOrNull() ?: maxYear).coerceAtMost(maxYear)
-    var displayYear by remember(currentYearMonth, maxYear) { mutableIntStateOf(initialYear) }
-
-    val yearSummaries = (1..12).map { m ->
-        val ym = "%04d-%02d".format(displayYear, m)
-        m to monthlySummaries[ym]
-    }
-    val yearTotalExpense = yearSummaries.sumOf { it.second?.expenseCents ?: 0L }
-    val yearTotalIncome = yearSummaries.sumOf { it.second?.incomeCents ?: 0L }
-    val yearNetExpense = yearTotalExpense - yearTotalIncome
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = { displayYear-- }) {
-                    Icon(Icons.Default.ChevronLeft, contentDescription = "上一年")
-                }
-                Text(
-                    text = "${displayYear}年 年历总览",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                IconButton(
-                    onClick = { if (displayYear < maxYear) displayYear++ },
-                    enabled = displayYear < maxYear
-                ) {
-                    Icon(Icons.Default.ChevronRight, contentDescription = "下一年")
-                }
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = "年度总支出 ¥${AmountParser.formatCents(yearTotalExpense)} · 总收入 ¥${AmountParser.formatCents(yearTotalIncome)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        val netLabel = if (yearNetExpense >= 0L) {
-                            "年度实际支出 ¥${AmountParser.formatCents(yearNetExpense)}"
-                        } else {
-                            "年度净结余 +¥${AmountParser.formatCents(abs(yearNetExpense))}"
-                        }
-                        Text(
-                            text = "$netLabel（点击任意月份直达）",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                    }
-                }
-
-                // 3 列 x 4 行 十二个月份网格
-                for (rowIdx in 0 until 4) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        for (colIdx in 0 until 3) {
-                            val monthNum = rowIdx * 3 + colIdx + 1
-                            val ym = "%04d-%02d".format(displayYear, monthNum)
-                            val summary = monthlySummaries[ym]
-                            val isSelected = ym == currentYearMonth
-                            val hasData = (summary?.txCount ?: 0) > 0
-                            val isFuture = ym > maxYearMonth
-
-                            Surface(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .alpha(if (isFuture) 0.42f else 1f)
-                                    .clickable(enabled = !isFuture) { onSelectMonth(ym) },
-                                shape = RoundedCornerShape(12.dp),
-                                color = when {
-                                    isFuture -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
-                                    isSelected -> MaterialTheme.colorScheme.primaryContainer
-                                    hasData -> MaterialTheme.colorScheme.surfaceVariant
-                                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-                                },
-                                border = if (isSelected) {
-                                    BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
-                                } else null
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Text(
-                                        text = "${monthNum}月",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = if (isSelected || hasData) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = if (!isFuture && hasData) "¥${formatCompactCents(summary!!.expenseCents)}" else "—",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        color = if (!isFuture && hasData) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    if (!isFuture && summary != null && summary.incomeCents > 0L) {
-                                        Text(
-                                            text = "+${formatCompactCents(summary.incomeCents)}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color(0xFF4CAF50),
-                                            maxLines = 1
-                                        )
-                                    } else {
-                                        Text(
-                                            text = when {
-                                                isFuture -> "未到来"
-                                                hasData -> "${summary!!.txCount}笔"
-                                                else -> "无记录"
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
-        }
-    )
-}
-
-private fun formatCompactCents(cents: Long): String {
-    val yuan = cents / 100.0
-    return if (yuan >= 10000.0) {
-        String.format(Locale.US, "%.1fw", yuan / 10000.0)
-    } else if (cents % 100L == 0L) {
-        (cents / 100L).toString()
-    } else {
-        String.format(Locale.US, "%.1f", yuan)
-    }
-}
-
-@Composable
 private fun TransactionRowCard(
     tx: TransactionEntity,
     selectionMode: Boolean = false,
@@ -1475,6 +1360,7 @@ private fun TransactionDetailDialog(
     onUpdateTimestamp: (Long) -> Unit,
     onUpdateCounterparty: (String) -> Unit,
     onApplyCategoryToAll: (ExpenseCategory, Boolean) -> Unit,
+    onViewSameCounterpartyRecords: () -> Unit,
     onDelete: () -> Unit
 ) {
     val timeFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA) }
@@ -1614,6 +1500,18 @@ private fun TransactionDetailDialog(
                             Text("应用「${tx.category.displayName}」到该收款方全部 $sameCounterpartyCount 笔记录")
                         }
                     }
+                }
+                OutlinedButton(
+                    onClick = onViewSameCounterpartyRecords,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.History,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("查看该收款对象全部 $sameCounterpartyCount 笔记录")
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = onToggleExcluded) {

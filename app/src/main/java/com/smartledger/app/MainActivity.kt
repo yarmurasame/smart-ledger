@@ -35,6 +35,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.DashboardCustomize
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
@@ -86,6 +87,9 @@ import com.smartledger.app.security.SecurityPreferences
 import com.smartledger.app.service.NotificationDebugStore
 import com.smartledger.app.service.PaymentAccessibilityService
 import com.smartledger.app.ui.LedgerViewModel
+import com.smartledger.app.ui.SectionGroup
+import com.smartledger.app.ui.SectionPreferences
+import com.smartledger.app.ui.components.SectionPreferencesDialog
 import com.smartledger.app.ui.screens.RulesAndSettingsScreen
 import com.smartledger.app.ui.screens.StatsScreen
 import com.smartledger.app.ui.screens.TransactionsScreen
@@ -99,6 +103,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        SectionPreferences.init(this)
         applyScreenPrivacyFlag(SecurityPreferences.isScreenPrivacyEnabled(this))
         setContent {
             SmartLedgerTheme {
@@ -135,13 +140,15 @@ private fun SmartLedgerRoot(
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val exchangeRateState by viewModel.exchangeRateState.collectAsStateWithLifecycle()
     val securityState by SecurityPreferences.state.collectAsStateWithLifecycle()
+    val sectionState by SectionPreferences.state.collectAsStateWithLifecycle()
+    var sectionPrefsDialogGroup by remember { mutableStateOf<SectionGroup?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val tabs = remember {
         listOf(
             Triple("流水", Icons.AutoMirrored.Filled.ReceiptLong, "星记账 · 账单流水"),
             Triple("统计", Icons.Default.BarChart, "星记账 · 统计与预算"),
-            Triple("采集与排除", Icons.Default.Tune, "星记账 · 采集与排除规则")
+            Triple("更多", Icons.Default.Tune, "星记账 · 更多与设置")
         )
     }
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { tabs.size })
@@ -266,7 +273,25 @@ private fun SmartLedgerRoot(
 
     Scaffold(
         topBar = {
-            TopAppBar(title = { Text(tabs[pagerState.currentPage].third) })
+            TopAppBar(
+                title = { Text(tabs[pagerState.currentPage].third) },
+                actions = {
+                    IconButton(
+                        onClick = {
+                            sectionPrefsDialogGroup = if (pagerState.currentPage == 1) {
+                                SectionGroup.STATS
+                            } else {
+                                SectionGroup.MORE
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DashboardCustomize,
+                            contentDescription = "自定义显示板块"
+                        )
+                    }
+                }
+            )
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
@@ -343,7 +368,11 @@ private fun SmartLedgerRoot(
 
                 1 -> StatsScreen(
                     state = uiState,
+                    sectionState = sectionState,
+                    onOpenSectionPrefs = { sectionPrefsDialogGroup = SectionGroup.STATS },
                     onSetDateScopeMode = viewModel::setDateScopeMode,
+                    onShiftPeriod = viewModel::shiftPeriod,
+                    onSelectMonth = viewModel::selectMonth,
                     onSelectSingleDate = viewModel::selectSingleDate,
                     onSelectDateRange = viewModel::selectDateRange,
                     onSaveBudget = viewModel::saveBudget,
@@ -360,6 +389,8 @@ private fun SmartLedgerRoot(
 
                 2 -> RulesAndSettingsScreen(
                     state = uiState,
+                    sectionState = sectionState,
+                    onOpenSectionPrefs = { sectionPrefsDialogGroup = SectionGroup.MORE },
                     exchangeRateState = exchangeRateState,
                     updateState = updateState,
                     securityState = securityState,
@@ -485,6 +516,20 @@ private fun SmartLedgerRoot(
                 }
             }
         }
+    }
+
+    // 板块偏好设置弹层（自定义主视图显示哪些板块）
+    sectionPrefsDialogGroup?.let { group ->
+        SectionPreferencesDialog(
+            initialGroup = group,
+            currentState = sectionState,
+            onDismiss = { sectionPrefsDialogGroup = null },
+            onSave = { updated ->
+                SectionPreferences.saveState(context, updated)
+                sectionPrefsDialogGroup = null
+                Toast.makeText(context, "已保存板块显示偏好", Toast.LENGTH_SHORT).show()
+            }
+        )
     }
 
     // 微信 / 支付宝加密账单 ZIP 密码输入弹窗（默认密文掩码保护）

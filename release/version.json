@@ -1,7 +1,7 @@
 {
-    "versionCode":  16,
-    "versionName":  "1.4.7",
-    "apkUrl":  "https://github.com/yarmurasame/smart-ledger/releases/download/v1.4.7/smart-ledger-v1.4.7-debug.apk",
-    "releaseNotes":  "1. 新增左右滑动切换底部三大板块（流水 / 统计 / 采集与排除），与底部导航栏平滑同步\n2. 禁止查看与翻页至未来日期：按月/单日/日期范围的向后翻页、年历总览、日期选择器、统计页每月/每天柱状图均已限制在今天及当月以内\n3. 多月汇总与月均统计新增简洁单按钮「筛选」，点击弹窗后支持按关键词、支付渠道（多选/排除）与消费分类（多选/排除）重算多月总支出、月平均与逐月对比",
-    "sha256":  "0a7fed2c51f0eaac9abd7be8f5afda60289e930fed42f7426dd0c0c79ae54066"
+    "versionCode":  17,
+    "versionName":  "1.4.8",
+    "apkUrl":  "https://github.com/yarmurasame/smart-ledger/releases/download/v1.4.8/smart-ledger-v1.4.8-debug.apk",
+    "releaseNotes":  "1. 统计页新增顶部「上一周期 / 下一周期」左右翻页箭头与年历/日历直达（同样禁止翻到未来日期）\n2. 全面优化页面拥挤度：流水页筛选条默认折叠、统计页与更多页全部升级为可折叠卡片，低频板块自动归类至「更多」抽屉\n3. 新增可视化「板块偏好设置」（顶栏右上角网格图标一键进入），仿图标网格「+ / -」角标风格，支持自由增减统计页与更多页的显示板块并持久化保存\n4. 新增查看同一收款对象全部历史记录功能：在流水详情页点「查看该收款对象全部记录」或在统计页点击任意收款方，均可查看该商户汇总支出、均笔消费与按时间/金额排序的全部记录",
+    "sha256":  "6e0e36b67e2bee1ba3d4e8fd61c83c691b5f2a9f33d70af85a05bedb26b59618"
 }
