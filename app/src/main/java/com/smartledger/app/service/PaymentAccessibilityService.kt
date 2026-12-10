@@ -9,6 +9,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import com.smartledger.app.SmartLedgerApp
 import com.smartledger.app.data.repository.IngestStatus
 import com.smartledger.app.domain.parser.NotificationParser
@@ -83,18 +84,25 @@ class PaymentAccessibilityService : AccessibilityService() {
             if (!NotificationParser.isWatchedPackage(pkg)) return
 
             val now = System.currentTimeMillis()
-            val isWindowSwitch = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-            // 立即采样（Leading）：窗口切换或距上次采样 >= 180ms 时立刻拍一次，抓住微信游戏/小程序一闪而过的支付成功页
+            val className = event.className?.toString().orEmpty()
+            val eventTexts = event.text
+                ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                .orEmpty()
+            val isWindowSwitch = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+
+            // 立即采样（Leading）：窗口切换或距上次采样 >= 150ms 时立刻拍一次，抓住微信扫码/小程序支付成功页
             if (isWindowSwitch || now - lastImmediateScanMs >= LEADING_SCAN_INTERVAL_MS) {
                 lastImmediateScanMs = now
-                captureSnapshotAndProcess(pkg)
+                val sourceRoot = resolveRootFromSource(event)
+                captureSnapshotAndProcess(pkg, className, sourceRoot, eventTexts)
             }
 
             // 尾随复查（Trailing）：补齐金额/商户晚 150-220ms 才渲染完的场景
             pendingScanRunnable?.let { mainHandler.removeCallbacks(it) }
             val task = Runnable {
                 lastImmediateScanMs = System.currentTimeMillis()
-                captureSnapshotAndProcess(pkg)
+                captureSnapshotAndProcess(pkg, className, null, emptyList())
             }
             pendingScanRunnable = task
             mainHandler.postDelayed(task, DEBOUNCE_MS)
@@ -103,43 +111,145 @@ class PaymentAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun resolveRootFromSource(event: AccessibilityEvent): AccessibilityNodeInfo? {
+        return try {
+            var cur = event.source ?: return null
+            var hops = 0
+            while (hops < MAX_TREE_DEPTH) {
+                val p = try {
+                    cur.parent
+                } catch (_: Throwable) {
+                    null
+                } ?: break
+                cur = p
+                hops++
+            }
+            cur
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     /**
-     * 在主线程安全抓取当前窗口可见文本快照，完成后交给 IO 协程解析与入库，
-     * 避免跨线程读取 AccessibilityNodeInfo 在定制 ROM 上触发状态异常。
+     * 在主线程安全抓取当前支付窗口的全部文本快照（综合 event.source 根窗口、rootInActiveWindow 与多窗口列表），
+     * 解决微信扫码/小程序支付结果页位于非默认窗口或父容器 isVisibleToUser=false 导致漏抓的问题。
      */
-    private fun captureSnapshotAndProcess(eventPkg: String) {
+    private fun captureSnapshotAndProcess(
+        eventPkg: String,
+        className: String,
+        sourceRoot: AccessibilityNodeInfo?,
+        eventTexts: List<String>
+    ) {
         val snapshot: Pair<String, List<String>> = try {
-            val root = try {
+            val candidateRoots = ArrayList<AccessibilityNodeInfo>(4)
+            if (sourceRoot != null) {
+                candidateRoots.add(sourceRoot)
+            }
+            val activeRoot = try {
                 rootInActiveWindow
             } catch (_: Throwable) {
                 null
-            } ?: return
-
-            val actualPkg = try {
-                root.packageName?.toString()?.takeIf { it.isNotBlank() }
+            }
+            if (activeRoot != null && candidateRoots.none { it == activeRoot }) {
+                candidateRoots.add(activeRoot)
+            }
+            val appWindows = try {
+                windows.orEmpty()
+                    .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                    .sortedByDescending { (if (it.isActive) 2 else 0) + (if (it.isFocused) 1 else 0) }
             } catch (_: Throwable) {
-                null
-            } ?: eventPkg
-
-            if (!NotificationParser.isWatchedPackage(actualPkg)) {
-                return
+                emptyList()
+            }
+            for (win in appWindows) {
+                if (candidateRoots.size >= 4) break
+                val r = try {
+                    win.root
+                } catch (_: Throwable) {
+                    null
+                } ?: continue
+                val rPkg = try {
+                    r.packageName?.toString().orEmpty()
+                } catch (_: Throwable) {
+                    ""
+                }
+                if (NotificationParser.isWatchedPackage(rPkg) && candidateRoots.none { it == r }) {
+                    candidateRoots.add(r)
+                }
             }
 
-            val texts = ArrayList<String>(48)
-            collectVisibleTexts(root, texts, depth = 0)
-            if (texts.isEmpty()) return
-            actualPkg to texts
+            var resolvedPkg = eventPkg
+            val texts = ArrayList<String>(64)
+            val seen = HashSet<String>(64)
+
+            for (root in candidateRoots) {
+                val rPkg = try {
+                    root.packageName?.toString()?.takeIf { it.isNotBlank() }
+                } catch (_: Throwable) {
+                    null
+                }
+                if (rPkg != null && !NotificationParser.isWatchedPackage(rPkg)) {
+                    continue
+                }
+                if (rPkg != null) {
+                    resolvedPkg = rPkg
+                }
+                collectAllNodeTexts(root, texts, seen, depth = 0)
+                if (texts.size >= MAX_TEXT_NODES) break
+            }
+
+            // 补充事件自带文本（防止自定义控件未挂载到窗口树）
+            for (et in eventTexts) {
+                if (texts.size >= MAX_TEXT_NODES) break
+                if (et.isNotBlank() && seen.add(et)) {
+                    texts.add(et)
+                }
+            }
+
+            if (!NotificationParser.isWatchedPackage(resolvedPkg)) {
+                return
+            }
+            if (texts.isEmpty()) {
+                maybeRecordPayClassEmptyLog(resolvedPkg, className)
+                return
+            }
+            resolvedPkg to texts
         } catch (_: Throwable) {
             return
         }
 
         val (actualPkg, texts) = snapshot
         scope.launch {
-            processCapturedTexts(actualPkg, texts)
+            processCapturedTexts(actualPkg, className, texts)
         }
     }
 
-    private suspend fun processCapturedTexts(actualPkg: String, texts: List<String>) {
+    private fun isLikelyPaymentActivity(className: String): Boolean {
+        if (className.isBlank()) return false
+        val lower = className.lowercase()
+        return lower.contains("wallet") ||
+            lower.contains("pay") ||
+            lower.contains("remittance") ||
+            lower.contains("tenpay") ||
+            lower.contains("paidorder") ||
+            lower.contains("cashier")
+    }
+
+    private fun maybeRecordPayClassEmptyLog(pkg: String, className: String) {
+        val traceEnabled = NotificationDebugStore.traceAccessibilityNodes.value
+        if (!traceEnabled && !isLikelyPaymentActivity(className)) return
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastSkipLogMs < SKIP_LOG_COOLDOWN_MS) return
+        lastSkipLogMs = nowMs
+        NotificationDebugStore.record(
+            packageName = "$pkg [无障碍读屏]",
+            title = "支付窗口未读到文字节点",
+            content = "页面类: ${className.ifBlank { "(未知)" }} · 节点数为 0",
+            outcome = "提示：系统未返回该页文字（可确认无障碍是否运行正常）",
+            matched = false
+        )
+    }
+
+    private suspend fun processCapturedTexts(actualPkg: String, className: String, texts: List<String>) {
         val result = try {
             PaymentAccessibilityParser.parseWithReason(
                 packageName = actualPkg,
@@ -151,20 +261,22 @@ class PaymentAccessibilityService : AccessibilityService() {
         }
         val parsed = result.transaction
         if (parsed == null) {
-            // 若页面含明显支付成功/付款提示但被过滤跳过，节流记录一条诊断日志便于真机排查
             val joined = texts.joinToString(" | ")
             val looksLikePayPage = joined.contains("支付成功") ||
                 joined.contains("付款成功") ||
                 joined.contains("已支付") ||
                 joined.contains("交易成功") ||
-                joined.contains("Payment Successful", ignoreCase = true)
+                joined.contains("Payment Successful", ignoreCase = true) ||
+                isLikelyPaymentActivity(className) ||
+                NotificationDebugStore.traceAccessibilityNodes.value
             val nowMs = System.currentTimeMillis()
             if (looksLikePayPage && nowMs - lastSkipLogMs >= SKIP_LOG_COOLDOWN_MS) {
                 lastSkipLogMs = nowMs
+                val clsShort = className.substringAfterLast('.').ifBlank { "未知窗口" }
                 NotificationDebugStore.record(
                     packageName = "$actualPkg [无障碍读屏]",
-                    title = "疑似支付页未入账（诊断）",
-                    content = texts.take(12).joinToString(" | "),
+                    title = "读屏快照[$clsShort](${texts.size}条)",
+                    content = texts.take(15).joinToString(" | "),
                     outcome = "跳过：${result.skipReason ?: "未满足入账条件"}",
                     matched = false
                 )
@@ -205,19 +317,18 @@ class PaymentAccessibilityService : AccessibilityService() {
         )
     }
 
-    private fun collectVisibleTexts(
+    /**
+     * 深度采集节点文本与 contentDescription：
+     * 不因父容器 isVisibleToUser=false 提前剪枝（微信自定义支付结果容器常返回 false 但子节点可见），
+     * 同时采集 text 和 contentDescription（微信 TenpayTextView 常把完整金额放在 contentDescription）。
+     */
+    private fun collectAllNodeTexts(
         node: AccessibilityNodeInfo?,
         out: MutableList<String>,
+        seen: MutableSet<String>,
         depth: Int
     ) {
         if (node == null || depth > MAX_TREE_DEPTH || out.size >= MAX_TEXT_NODES) return
-
-        val visible = try {
-            node.isVisibleToUser
-        } catch (_: Throwable) {
-            false
-        }
-        if (!visible) return
 
         val text = try {
             node.text?.toString()?.trim()
@@ -229,9 +340,10 @@ class PaymentAccessibilityService : AccessibilityService() {
         } catch (_: Throwable) {
             null
         }
-        if (!text.isNullOrEmpty()) {
+        if (!text.isNullOrEmpty() && seen.add(text)) {
             out.add(text)
-        } else if (!desc.isNullOrEmpty() && desc.length <= 40) {
+        }
+        if (!desc.isNullOrEmpty() && desc.length <= 120 && desc != text && out.size < MAX_TEXT_NODES && seen.add(desc)) {
             out.add(desc)
         }
 
@@ -248,7 +360,7 @@ class PaymentAccessibilityService : AccessibilityService() {
                 null
             }
             if (child != null) {
-                collectVisibleTexts(child, out, depth + 1)
+                collectAllNodeTexts(child, out, seen, depth + 1)
             }
         }
     }
@@ -283,11 +395,11 @@ class PaymentAccessibilityService : AccessibilityService() {
     }
 
     companion object {
-        private const val LEADING_SCAN_INTERVAL_MS = 180L
+        private const val LEADING_SCAN_INTERVAL_MS = 150L
         private const val DEBOUNCE_MS = 220L
-        private const val SKIP_LOG_COOLDOWN_MS = 5_000L
-        private const val MAX_TREE_DEPTH = 18
-        private const val MAX_TEXT_NODES = 90
+        private const val SKIP_LOG_COOLDOWN_MS = 4_000L
+        private const val MAX_TREE_DEPTH = 36
+        private const val MAX_TEXT_NODES = 180
         private const val COOLDOWN_MS = 90_000L
 
         fun isEnabledInSettings(context: Context): Boolean {

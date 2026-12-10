@@ -868,4 +868,34 @@ class ParserAndExclusionTest {
         val incomingBoc = incomingScreen.copy(source = TransactionSource.BOC_NOTIFICATION)
         assertFalse(LedgerRepository.shouldAutoMergeDualCapture(existingNotify, incomingBoc))
     }
+
+    @Test
+    fun parseMinimalWeChatScanPayResultPage() {
+        // 真实微信扫码支付结果页：仅 4 个极简节点（图 1：支付成功 / 异环 / ¥ 98.00 / 完成）
+        val scanResult = PaymentAccessibilityParser.parseWithReason(
+            packageName = NotificationParser.WECHAT_PACKAGE,
+            screenTexts = listOf("支付成功", "异环", "¥ 98.00", "完成")
+        )
+        assertNotNull(scanResult.transaction)
+        assertEquals(TransactionSource.WECHAT_NOTIFICATION, scanResult.transaction!!.source)
+        assertEquals(9800L, scanResult.transaction!!.amountCents)
+        assertEquals("异环", scanResult.transaction!!.counterparty)
+
+        // 兼容微信单节点多行换行合并或 contentDescription 逗号合并文案
+        val mergedNewline = PaymentAccessibilityParser.parseWithReason(
+            packageName = NotificationParser.WECHAT_PACKAGE,
+            screenTexts = listOf("支付成功\n异环\n¥ 98.00\n完成")
+        )
+        assertNotNull(mergedNewline.transaction)
+        assertEquals(9800L, mergedNewline.transaction!!.amountCents)
+        assertEquals("异环", mergedNewline.transaction!!.counterparty)
+
+        val mergedCommaDesc = PaymentAccessibilityParser.parseWithReason(
+            packageName = NotificationParser.WECHAT_PACKAGE,
+            screenTexts = listOf("支付成功，异环，¥98.00，完成")
+        )
+        assertNotNull(mergedCommaDesc.transaction)
+        assertEquals(9800L, mergedCommaDesc.transaction!!.amountCents)
+        assertEquals("异环", mergedCommaDesc.transaction!!.counterparty)
+    }
 }

@@ -33,6 +33,10 @@ object NotificationDebugStore {
     private val _captureAllApps = MutableStateFlow(false)
     val captureAllApps: StateFlow<Boolean> = _captureAllApps
 
+    /** 开启后将临时记录监控支付 App 的无障碍页面节点快照（仅内存，用于排查微信/支付宝新版页面结构），默认关闭 */
+    private val _traceAccessibilityNodes = MutableStateFlow(false)
+    val traceAccessibilityNodes: StateFlow<Boolean> = _traceAccessibilityNodes
+
     /** 默认开启：对诊断日志中的银行卡号、手机号、余额、邮箱做自动掩码脱敏 */
     private val _sanitizationEnabled = MutableStateFlow(true)
     val sanitizationEnabled: StateFlow<Boolean> = _sanitizationEnabled
@@ -50,6 +54,10 @@ object NotificationDebugStore {
 
     fun setCaptureAllApps(enabled: Boolean) {
         _captureAllApps.value = enabled
+    }
+
+    fun setTraceAccessibilityNodes(enabled: Boolean) {
+        _traceAccessibilityNodes.value = enabled
     }
 
     fun setSanitizationEnabled(enabled: Boolean) {

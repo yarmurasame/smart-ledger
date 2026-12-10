@@ -88,10 +88,18 @@ object PaymentAccessibilityParser {
         val source = NotificationParser.resolveSource(packageName, "", "")
             ?: return ScreenParseResult(null, "非监控支付 App：$packageName")
 
-        val cleanedLines = screenTexts
-            .map { it.replace("\n", " ").replace(Regex("""\s+"""), " ").trim() }
+        val rawSplit = screenTexts
+            .flatMap { it.split('\n', '\r') }
+            .map { it.replace(Regex("""\s+"""), " ").trim() }
             .filter { it.isNotEmpty() }
-            .take(90)
+            .take(160)
+
+        // 若单条无障碍 contentDescription 用逗号合并了「支付成功，商户，金额」，拆开以便统一解析
+        val cleanedLines = if (rawSplit.size == 1 && rawSplit[0].contains('，')) {
+            rawSplit[0].split('，', ',').map { it.trim() }.filter { it.isNotEmpty() }
+        } else {
+            rawSplit
+        }
 
         if (cleanedLines.size < 2) {
             return ScreenParseResult(null, "屏幕文本节点过少")

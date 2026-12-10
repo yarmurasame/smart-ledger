@@ -123,6 +123,7 @@ fun RulesAndSettingsScreen(
     val listenerConnected by NotificationDebugStore.serviceConnected.collectAsState()
     val accessibilityConnected by NotificationDebugStore.accessibilityConnected.collectAsState()
     val captureAllApps by NotificationDebugStore.captureAllApps.collectAsState()
+    val traceAccessibilityNodes by NotificationDebugStore.traceAccessibilityNodes.collectAsState()
     val debugEntries by NotificationDebugStore.entries.collectAsState()
     val debugTimeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
@@ -459,6 +460,29 @@ fun RulesAndSettingsScreen(
                                     Switch(
                                         checked = captureAllApps,
                                         onCheckedChange = { NotificationDebugStore.setCaptureAllApps(it) }
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "记录支付 App 无障碍页面节点（排障模式）",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "仅监控微信/支付宝/TNG/中行，遇到未入账的支付结果页时记录页面类名与节点文字方便定位",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = traceAccessibilityNodes,
+                                        onCheckedChange = { NotificationDebugStore.setTraceAccessibilityNodes(it) }
                                     )
                                 }
 

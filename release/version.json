@@ -1,7 +1,7 @@
 {
-    "versionCode":  13,
-    "versionName":  "1.4.4",
-    "apkUrl":  "https://github.com/yarmurasame/smart-ledger/releases/download/v1.4.4/smart-ledger-v1.4.4-debug.apk",
-    "releaseNotes":  "1. 新增「隐私与安全防护」中心：支持应用隐私锁（系统指纹/人脸/锁屏密码，退后台超 30 秒自动锁定、关闭前二次验证）、一键防截屏与多任务后台防偷窥（FLAG_SECURE）\n2. 诊断日志默认开启敏感信息自动脱敏（实时打码银行卡号、手机号、身份证、邮箱及余额数值），加密账单解压密码框升级为密文输入\n3. 强化本地数据与网络安全：新增 Android 12+ 云备份与设备迁移全量隔离规则、严格 HTTPS 且拒绝用户抓包根证书、拦截明文/局域网私网重定向（防 SSRF）\n4. 升级应用内自动更新安全链：逐跳校验 HTTPS 重定向、80MB 体积上限、APK SHA-256 哈希完整性校验、包名与防降级版本号检查、以及签名证书指纹一致性校验\n5. 账单导入与规则引擎加固：防御 XLSX XXE 外部实体注入、Zip 压缩炸弹、路径穿越与嵌套过深，排除规则正则增加 ReDoS 灾难性回溯防护，在线汇率增加域名白名单与合理区间校验",
-    "sha256":  "800e889271e5d86f2605d67f875aea198b4e4e356a85ea9ae2633cce15ed9180"
+    "versionCode":  14,
+    "versionName":  "1.4.5",
+    "apkUrl":  "https://github.com/yarmurasame/smart-ledger/releases/download/v1.4.5/smart-ledger-v1.4.5-debug.apk",
+    "releaseNotes":  "1. 重点修复微信扫码支付结果页（如「支付成功 / 异环 / ¥ 98.00 / 完成」）无障碍漏抓问题：补齐 flagIncludeNotImportantViews 与多窗口扫描，取消父容器 isVisibleToUser=false 的子树误剪枝，将遍历深度提升至 36 层并同时采集 text 与 contentDescription\n2. 兼容微信多行合并节点及 contentDescription 逗号合并文案，增强支付类窗口（Wallet/Pay/Tenpay/PaidOrder）的自动诊断记录\n3. 在「通知监听实时诊断」面板新增「记录支付 App 无障碍页面节点（排障模式）」开关，便于真机秒级定位新支付界面结构",
+    "sha256":  "5e6a935c5f500db92af6a191398caf17d64ce2e07970244ff8285fbd33a39ea3"
 }
