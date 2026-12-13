@@ -103,6 +103,10 @@ fun RulesAndSettingsScreen(
     accessibilityServiceEnabled: Boolean,
     batteryOptimizationIgnored: Boolean,
     smsPermissionGranted: Boolean,
+    postNotificationGranted: Boolean,
+    onRequestPostNotificationPermission: () -> Unit,
+    onToggleSkipWeChatAccessibility: (Boolean) -> Unit,
+    onToggleRecordPopup: (Boolean) -> Unit,
     onToggleAppLock: (Boolean) -> Unit,
     onLockAppNow: () -> Unit,
     onToggleScreenPrivacy: (Boolean) -> Unit,
@@ -263,15 +267,15 @@ fun RulesAndSettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("无障碍支付结果页记账（小程序必开）", fontWeight = FontWeight.SemiBold)
+                                Text("无障碍支付结果页记账（可选）", fontWeight = FontWeight.SemiBold)
                                 Text(
                                     text = when {
                                         accessibilityServiceEnabled && accessibilityConnected ->
-                                            "运行中 · 自动抓取微信/支付宝支付成功页"
+                                            "运行中 · 自动抓取支付成功页（密码/确认页已自动跳过）"
                                         accessibilityServiceEnabled ->
                                             "已勾选但未活跃（在无障碍里关开一次即可）"
                                         else ->
-                                            "未开启 · 仅读支付结果页，不读聊天内容"
+                                            "未开启 · 仅需通知监听与短信即可安全记账"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (accessibilityServiceEnabled && !accessibilityConnected) {
@@ -283,6 +287,97 @@ fun RulesAndSettingsScreen(
                             }
                             OutlinedButton(onClick = onOpenAccessibilitySettings) {
                                 Text(if (accessibilityServiceEnabled) "去检查" else "去开启")
+                            }
+                        }
+
+                        // 防微信风控开关：跳过微信侧无障碍读屏
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "跳过微信无障碍读屏（防微信风险交易提醒）",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = if (securityState.skipWeChatAccessibility) {
+                                            "已开启避让 · 微信仅走通知监听，不再读微信窗口；如微信仍弹风险提醒，请在系统无障碍里彻底关闭星记账"
+                                        } else {
+                                            "未避让 · 微信支付风控可能会把第三方无障碍误判为远控风险并弹提示"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (securityState.skipWeChatAccessibility) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.error
+                                        }
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Switch(
+                                    checked = securityState.skipWeChatAccessibility,
+                                    onCheckedChange = onToggleSkipWeChatAccessibility
+                                )
+                            }
+                        }
+
+                        // 记账成功简短提示通知（4.5秒自动消失）
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "入账简短提示通知（自动消失）",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = when {
+                                            !postNotificationGranted ->
+                                                "未授予通知权限 · 授权后每记一笔自动弹出 4.5 秒静默横幅并自动消失"
+                                            securityState.recordPopupEnabled ->
+                                                "已开启 · 每记录一笔静默弹出简短通知，约 4.5 秒后自动消失（批量导入不刷屏）"
+                                            else ->
+                                                "已关闭 · 记账后不再弹出顶部通知"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (!postNotificationGranted) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                if (!postNotificationGranted) {
+                                    OutlinedButton(onClick = onRequestPostNotificationPermission) {
+                                        Text("去授权")
+                                    }
+                                } else {
+                                    Switch(
+                                        checked = securityState.recordPopupEnabled,
+                                        onCheckedChange = onToggleRecordPopup
+                                    )
+                                }
                             }
                         }
 

@@ -157,6 +157,7 @@ private fun SmartLedgerRoot(
     var accessibilityEnabled by remember { mutableStateOf(PaymentAccessibilityService.isEnabledInSettings(context)) }
     var ignoringBatteryOpt by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
     var smsGranted by remember { mutableStateOf(hasSmsPermissions(context)) }
+    var postNotificationGranted by remember { mutableStateOf(hasPostNotificationPermission(context)) }
 
     // 应用隐私锁状态（冷启动锁定 + 后台超时 30s 自动锁定）
     var isAppLocked by rememberSaveable { mutableStateOf(SecurityPreferences.isAppLockEnabled(context)) }
@@ -240,6 +241,7 @@ private fun SmartLedgerRoot(
                     accessibilityEnabled = PaymentAccessibilityService.isEnabledInSettings(context)
                     ignoringBatteryOpt = isIgnoringBatteryOptimizations(context)
                     smsGranted = hasSmsPermissions(context)
+                    postNotificationGranted = hasPostNotificationPermission(context)
                 }
                 else -> Unit
             }
@@ -260,6 +262,20 @@ private fun SmartLedgerRoot(
     ) { result ->
         smsGranted = result[Manifest.permission.READ_SMS] == true &&
             result[Manifest.permission.RECEIVE_SMS] == true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            postNotificationGranted = hasPostNotificationPermission(context)
+        }
+    }
+
+    val postNotificationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        postNotificationGranted = granted || hasPostNotificationPermission(context)
+        if (postNotificationGranted) {
+            Toast.makeText(context, "已授予通知权限，入账时将弹出 4.5 秒自动消失的简短提示", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "未授予通知权限，可在系统应用信息中允许通知", Toast.LENGTH_SHORT).show()
+        }
     }
 
     val billFileLauncher = rememberLauncherForActivityResult(
@@ -399,6 +415,34 @@ private fun SmartLedgerRoot(
                     accessibilityServiceEnabled = accessibilityEnabled,
                     batteryOptimizationIgnored = ignoringBatteryOpt,
                     smsPermissionGranted = smsGranted,
+                    postNotificationGranted = postNotificationGranted,
+                    onRequestPostNotificationPermission = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            postNotificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            postNotificationGranted = true
+                        }
+                    },
+                    onToggleSkipWeChatAccessibility = { skip ->
+                        SecurityPreferences.setSkipWeChatAccessibility(context, skip)
+                        Toast.makeText(
+                            context,
+                            if (skip) "已跳过微信无障碍读屏（降低触发微信风险交易提醒）" else "已允许微信无障碍读屏（如遇风险提醒请关闭）",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onToggleRecordPopup = { enabled ->
+                        SecurityPreferences.setRecordPopupEnabled(context, enabled)
+                        if (enabled && !postNotificationGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            postNotificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            Toast.makeText(
+                                context,
+                                if (enabled) "已开启入账简短提示通知（4.5秒自动消失）" else "已关闭入账提示通知",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
                     onToggleAppLock = { wantEnable ->
                         if (wantEnable) {
                             if (!AppLockAuthenticator.isDeviceSecure(context)) {
@@ -748,6 +792,12 @@ private fun hasSmsPermissions(context: android.content.Context): Boolean {
     val receive = ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS) ==
         PackageManager.PERMISSION_GRANTED
     return read && receive
+}
+
+private fun hasPostNotificationPermission(context: android.content.Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+    return ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+        PackageManager.PERMISSION_GRANTED
 }
 
 private fun resolveFileName(context: android.content.Context, uri: Uri): String? {

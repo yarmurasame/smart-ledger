@@ -14,6 +14,7 @@ import com.smartledger.app.SmartLedgerApp
 import com.smartledger.app.data.repository.IngestStatus
 import com.smartledger.app.domain.parser.NotificationParser
 import com.smartledger.app.domain.parser.PaymentAccessibilityParser
+import com.smartledger.app.security.SecurityPreferences
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -83,22 +84,34 @@ class PaymentAccessibilityService : AccessibilityService() {
             // 严格隔离隐私：只处理监控的 4 类支付 App，其他应用直接返回
             if (!NotificationParser.isWatchedPackage(pkg)) return
 
-            val now = System.currentTimeMillis()
+            // 防微信风控避让：开启后完全跳过微信侧无障碍读屏，避免微信支付弹出风险交易提醒
+            if (pkg == NotificationParser.WECHAT_PACKAGE && SecurityPreferences.isSkipWeChatAccessibility(this)) {
+                return
+            }
+
             val className = event.className?.toString().orEmpty()
+            // 付款确认/密码输入/指纹校验等敏感输入界面绝对零读取，避免干扰支付安全组件
+            if (isSensitivePaymentInputClass(className)) {
+                pendingScanRunnable?.let { mainHandler.removeCallbacks(it) }
+                pendingScanRunnable = null
+                return
+            }
+
+            val now = System.currentTimeMillis()
             val eventTexts = event.text
                 ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
                 .orEmpty()
             val isWindowSwitch = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
                 event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
 
-            // 立即采样（Leading）：窗口切换或距上次采样 >= 150ms 时立刻拍一次，抓住微信扫码/小程序支付成功页
+            // 立即采样（Leading）：窗口切换或距上次采样 >= 350ms 时拍一次快照
             if (isWindowSwitch || now - lastImmediateScanMs >= LEADING_SCAN_INTERVAL_MS) {
                 lastImmediateScanMs = now
                 val sourceRoot = resolveRootFromSource(event)
                 captureSnapshotAndProcess(pkg, className, sourceRoot, eventTexts)
             }
 
-            // 尾随复查（Trailing）：补齐金额/商户晚 150-220ms 才渲染完的场景
+            // 尾随复查（Trailing）：补齐金额/商户晚渲染完成的场景
             pendingScanRunnable?.let { mainHandler.removeCallbacks(it) }
             val task = Runnable {
                 lastImmediateScanMs = System.currentTimeMillis()
@@ -395,12 +408,45 @@ class PaymentAccessibilityService : AccessibilityService() {
     }
 
     companion object {
-        private const val LEADING_SCAN_INTERVAL_MS = 150L
-        private const val DEBOUNCE_MS = 220L
+        private const val LEADING_SCAN_INTERVAL_MS = 350L
+        private const val DEBOUNCE_MS = 350L
         private const val SKIP_LOG_COOLDOWN_MS = 4_000L
         private const val MAX_TREE_DEPTH = 36
         private const val MAX_TEXT_NODES = 180
         private const val COOLDOWN_MS = 90_000L
+
+        /**
+         * 判断窗口类名是否为密码输入、生物识别或收银台确认等敏感支付界面：
+         * 在这些页面期间绝不调用 rootInActiveWindow / windows 读屏，降低触发微信/支付宝风控的风险。
+         */
+        internal fun isSensitivePaymentInputClass(className: String): Boolean {
+            if (className.isBlank()) return false
+            val lower = className.lowercase()
+            // 明确的支付成功结果页放行
+            if (
+                lower.contains("paidorder") ||
+                lower.contains("payresult") ||
+                lower.contains("paysucc") ||
+                lower.contains("success") ||
+                lower.contains("complete")
+            ) {
+                return false
+            }
+            return lower.contains("pwd") ||
+                lower.contains("password") ||
+                lower.contains("fingerprint") ||
+                lower.contains("biometric") ||
+                lower.contains("fpfullview") ||
+                lower.contains("keyboard") ||
+                lower.contains("inputmethod") ||
+                lower.contains("keyguard") ||
+                lower.contains("walletpayui") ||
+                lower.contains("walletfetchbalance") ||
+                lower.contains("remittanceui") ||
+                lower.contains("remittanceadapterui") ||
+                lower.contains("riskwarning") ||
+                lower.contains("securitycheck")
+        }
 
         fun isEnabledInSettings(context: Context): Boolean {
             return try {

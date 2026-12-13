@@ -9,7 +9,10 @@ import com.smartledger.app.data.model.TransactionEntity
 import com.smartledger.app.data.model.TransactionSource
 import com.smartledger.app.data.model.TransactionType
 import com.smartledger.app.data.repository.LedgerRepository
+import com.smartledger.app.data.repository.RecordedTransactionNotice
 import com.smartledger.app.domain.parser.ParsedTransaction
+import com.smartledger.app.service.BudgetNotifier
+import com.smartledger.app.service.PaymentAccessibilityService
 import com.smartledger.app.ui.AppSection
 import com.smartledger.app.ui.DateScope
 import com.smartledger.app.ui.DateScopeMode
@@ -1212,5 +1215,47 @@ class ParserAndExclusionTest {
         assertEquals(t4, summary.lastTimestampMs)
         // 默认按时间倒序排列
         assertEquals(listOf(4L, 2L, 3L, 1L), summary.records.map { it.id })
+    }
+
+    @Test
+    fun sensitivePaymentInputClassesAreSkippedToAvoidRiskAlerts() {
+        assertTrue(PaymentAccessibilityService.isSensitivePaymentInputClass("com.tencent.mm.plugin.wallet.pay.ui.WalletPayUI"))
+        assertTrue(PaymentAccessibilityService.isSensitivePaymentInputClass("com.alipay.android.msp.ui.widget.FpFullViewCompatDialog"))
+        assertTrue(PaymentAccessibilityService.isSensitivePaymentInputClass("com.tencent.mm.plugin.remittance.ui.RemittanceAdapterUI"))
+        assertTrue(PaymentAccessibilityService.isSensitivePaymentInputClass("com.tencent.mm.wallet_core.ui.SafePasswordKeyboard"))
+        // 支付成功结果页允许放行
+        assertFalse(PaymentAccessibilityService.isSensitivePaymentInputClass("com.tencent.mm.plugin.wallet_core.ui.WalletOrderInfoNewUI"))
+        assertFalse(PaymentAccessibilityService.isSensitivePaymentInputClass("com.tencent.mm.plugin.mall.ui.PaidOrderSuccessUI"))
+        assertFalse(PaymentAccessibilityService.isSensitivePaymentInputClass("com.alipay.mobile.nebulax.integration.mpaas.activity.XRiverActivity"))
+    }
+
+    @Test
+    fun recordNoticeFormatIsShortAndClear() {
+        val (expTitle, expBody) = BudgetNotifier.formatRecordNoticeText(
+            RecordedTransactionNotice(
+                amountCents = 1980L,
+                type = TransactionType.EXPENSE,
+                counterparty = "瑞幸咖啡",
+                category = ExpenseCategory.DINING,
+                source = TransactionSource.WECHAT_NOTIFICATION,
+                isExcluded = false
+            )
+        )
+        assertEquals("已记账 -¥19.80", expTitle)
+        assertEquals("瑞幸咖啡 · 餐饮美食 · 微信", expBody)
+
+        val (incTitle, incBody) = BudgetNotifier.formatRecordNoticeText(
+            RecordedTransactionNotice(
+                amountCents = 12345L,
+                type = TransactionType.INCOME,
+                counterparty = "一个特别长特别长的境外收款商户有限公司名称",
+                category = ExpenseCategory.OTHER,
+                source = TransactionSource.ALIPAY_NOTIFICATION,
+                isExcluded = true
+            )
+        )
+        assertEquals("已记账(不计入) +¥123.45", incTitle)
+        assertTrue(incBody.startsWith("一个特别长特别长的境外收款…"))
+        assertTrue(incBody.endsWith("· 支付宝"))
     }
 }

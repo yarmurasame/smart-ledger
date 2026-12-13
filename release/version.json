@@ -1,7 +1,7 @@
 {
-    "versionCode":  17,
-    "versionName":  "1.4.8",
-    "apkUrl":  "https://github.com/yarmurasame/smart-ledger/releases/download/v1.4.8/smart-ledger-v1.4.8-debug.apk",
-    "releaseNotes":  "1. 统计页新增顶部「上一周期 / 下一周期」左右翻页箭头与年历/日历直达（同样禁止翻到未来日期）\n2. 全面优化页面拥挤度：流水页筛选条默认折叠、统计页与更多页全部升级为可折叠卡片，低频板块自动归类至「更多」抽屉\n3. 新增可视化「板块偏好设置」（顶栏右上角网格图标一键进入），仿图标网格「+ / -」角标风格，支持自由增减统计页与更多页的显示板块并持久化保存\n4. 新增查看同一收款对象全部历史记录功能：在流水详情页点「查看该收款对象全部记录」或在统计页点击任意收款方，均可查看该商户汇总支出、均笔消费与按时间/金额排序的全部记录",
-    "sha256":  "6e0e36b67e2bee1ba3d4e8fd61c83c691b5f2a9f33d70af85a05bedb26b59618"
+    "versionCode":  18,
+    "versionName":  "1.4.9",
+    "apkUrl":  "https://github.com/yarmurasame/smart-ledger/releases/download/v1.4.9/smart-ledger-v1.4.9-debug.apk",
+    "releaseNotes":  "1. 针对微信支付弹出「风险交易提醒」做防风控加固：无障碍服务在密码输入/指纹校验/收银台确认页自动零触碰跳过，并默认开启「跳过微信无障碍读屏（防微信风险交易提醒）」避让开关\n2. 新增「入账简短提示通知（自动消失）」：每成功记一笔消费/收入即弹出静默极简横幅（如「已记账 -¥19.80 / 瑞幸咖啡 · 餐饮美食 · 微信」），约 4.5 秒后自动从通知栏消失，批量导入与历史扫描不刷屏",
+    "sha256":  "1e674d721a29d7fed61b65ff3c724967cc11eafb1320d50b81cb6cf0b10ba514"
 }

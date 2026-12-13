@@ -7,7 +7,9 @@ import kotlinx.coroutines.flow.StateFlow
 data class SecuritySettingsSnapshot(
     val appLockEnabled: Boolean = false,
     val screenPrivacyEnabled: Boolean = false,
-    val debugSanitizationEnabled: Boolean = true
+    val debugSanitizationEnabled: Boolean = true,
+    val skipWeChatAccessibility: Boolean = true,
+    val recordPopupEnabled: Boolean = true
 )
 
 /**
@@ -18,6 +20,8 @@ object SecurityPreferences {
     private const val KEY_APP_LOCK = "security_app_lock_enabled"
     private const val KEY_SCREEN_PRIVACY = "security_screen_privacy_enabled"
     private const val KEY_DEBUG_SANITIZE = "security_debug_sanitize_enabled"
+    private const val KEY_SKIP_WECHAT_ACCESSIBILITY = "security_skip_wechat_accessibility"
+    private const val KEY_RECORD_POPUP_ENABLED = "record_popup_notification_enabled"
 
     /** 退到后台超过该时长后再回到前台需重新解锁（防止跳转系统设置/挑文件时频繁打断） */
     const val BACKGROUND_LOCK_GRACE_MS = 30_000L
@@ -30,7 +34,9 @@ object SecurityPreferences {
         val snap = SecuritySettingsSnapshot(
             appLockEnabled = prefs.getBoolean(KEY_APP_LOCK, false),
             screenPrivacyEnabled = prefs.getBoolean(KEY_SCREEN_PRIVACY, false),
-            debugSanitizationEnabled = prefs.getBoolean(KEY_DEBUG_SANITIZE, true)
+            debugSanitizationEnabled = prefs.getBoolean(KEY_DEBUG_SANITIZE, true),
+            skipWeChatAccessibility = prefs.getBoolean(KEY_SKIP_WECHAT_ACCESSIBILITY, true),
+            recordPopupEnabled = prefs.getBoolean(KEY_RECORD_POPUP_ENABLED, true)
         )
         _state.value = snap
         return snap
@@ -73,5 +79,31 @@ object SecurityPreferences {
             .putBoolean(KEY_DEBUG_SANITIZE, enabled)
             .apply()
         _state.value = _state.value.copy(debugSanitizationEnabled = enabled)
+    }
+
+    fun isSkipWeChatAccessibility(context: Context): Boolean {
+        return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_SKIP_WECHAT_ACCESSIBILITY, true)
+    }
+
+    fun setSkipWeChatAccessibility(context: Context, skip: Boolean) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SKIP_WECHAT_ACCESSIBILITY, skip)
+            .apply()
+        _state.value = _state.value.copy(skipWeChatAccessibility = skip)
+    }
+
+    fun isRecordPopupEnabled(context: Context): Boolean {
+        return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_RECORD_POPUP_ENABLED, true)
+    }
+
+    fun setRecordPopupEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_RECORD_POPUP_ENABLED, enabled)
+            .apply()
+        _state.value = _state.value.copy(recordPopupEnabled = enabled)
     }
 }

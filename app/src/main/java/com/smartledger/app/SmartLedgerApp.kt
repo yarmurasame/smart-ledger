@@ -33,7 +33,8 @@ class SmartLedgerApp : Application() {
             budgetDao = database.budgetDao(),
             pendingDuplicateDao = database.pendingDuplicateDao(),
             categoryRuleDao = database.counterpartyCategoryRuleDao(),
-            onBudgetAlert = { info -> budgetNotifier.notifyBudgetAlert(info) }
+            onBudgetAlert = { info -> budgetNotifier.notifyBudgetAlert(info) },
+            onTransactionRecorded = { notice -> budgetNotifier.notifyTransactionRecorded(notice) }
         )
     }
 }

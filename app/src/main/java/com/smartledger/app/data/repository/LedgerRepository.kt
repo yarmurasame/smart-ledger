@@ -53,13 +53,23 @@ data class BudgetAlertInfo(
     val isOverLimit: Boolean
 )
 
+data class RecordedTransactionNotice(
+    val amountCents: Long,
+    val type: TransactionType,
+    val counterparty: String,
+    val category: ExpenseCategory,
+    val source: TransactionSource,
+    val isExcluded: Boolean
+)
+
 class LedgerRepository(
     private val transactionDao: TransactionDao,
     private val exclusionRuleDao: ExclusionRuleDao,
     private val budgetDao: BudgetDao,
     private val pendingDuplicateDao: PendingDuplicateDao,
     private val categoryRuleDao: CounterpartyCategoryRuleDao,
-    private val onBudgetAlert: (BudgetAlertInfo) -> Unit = {}
+    private val onBudgetAlert: (BudgetAlertInfo) -> Unit = {},
+    private val onTransactionRecorded: (RecordedTransactionNotice) -> Unit = {}
 ) {
     fun observeAllTransactions(): Flow<List<TransactionEntity>> = transactionDao.observeAll()
 
@@ -73,7 +83,8 @@ class LedgerRepository(
 
     suspend fun ingestParsed(
         parsed: ParsedTransaction,
-        checkBudget: Boolean = true
+        checkBudget: Boolean = true,
+        notifyRecord: Boolean = true
     ): IngestStatus {
         val enabledRules = exclusionRuleDao.getEnabledRules()
         val matchedRule = ExclusionMatcher.findMatchingRule(
@@ -165,6 +176,19 @@ class LedgerRepository(
                 dedupKey = dedupKey,
                 existing = fallbackExisting,
                 reason = "与已有记录防重键冲突"
+            )
+        }
+
+        if (notifyRecord) {
+            onTransactionRecorded(
+                RecordedTransactionNotice(
+                    amountCents = normalizedParsed.amountCents,
+                    type = normalizedParsed.type,
+                    counterparty = normalizedParsed.counterparty,
+                    category = resolvedCategory,
+                    source = normalizedParsed.source,
+                    isExcluded = isExcluded
+                )
             )
         }
 
@@ -379,7 +403,7 @@ class LedgerRepository(
         var droppedByRule = 0
 
         for (item in parsedList) {
-            when (ingestParsed(item, checkBudget = false)) {
+            when (ingestParsed(item, checkBudget = false, notifyRecord = false)) {
                 IngestStatus.INSERTED -> inserted++
                 IngestStatus.INSERTED_EXCLUDED -> {
                     inserted++

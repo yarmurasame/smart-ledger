@@ -75,7 +75,7 @@ object SmsHistoryScanner {
                 val parsed = CreditCardSmsParser.parse(sender, body, dateMs) ?: continue
                 totalParsed++
 
-                when (repository.ingestParsed(parsed, checkBudget = false)) {
+                when (repository.ingestParsed(parsed, checkBudget = false, notifyRecord = false)) {
                     IngestStatus.INSERTED -> inserted++
                     IngestStatus.INSERTED_EXCLUDED -> {
                         inserted++
