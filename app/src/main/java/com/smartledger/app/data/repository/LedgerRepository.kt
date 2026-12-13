@@ -21,7 +21,9 @@ import com.smartledger.app.domain.parser.CategoryClassifier
 import com.smartledger.app.domain.parser.DedupKeyGenerator
 import com.smartledger.app.domain.parser.ExclusionMatcher
 import com.smartledger.app.domain.parser.ParsedTransaction
+import com.smartledger.app.security.PrivacySanitizer
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -69,15 +71,30 @@ class LedgerRepository(
     private val pendingDuplicateDao: PendingDuplicateDao,
     private val categoryRuleDao: CounterpartyCategoryRuleDao,
     private val onBudgetAlert: (BudgetAlertInfo) -> Unit = {},
-    private val onTransactionRecorded: (RecordedTransactionNotice) -> Unit = {}
+    private val onTransactionRecorded: (RecordedTransactionNotice) -> Unit = {},
+    private val isMinimalRawStorage: () -> Boolean = { false },
+    private val protectRawText: (String) -> String = { it },
+    private val revealRawText: (String) -> String = { it }
 ) {
-    fun observeAllTransactions(): Flow<List<TransactionEntity>> = transactionDao.observeAll()
+    fun observeAllTransactions(): Flow<List<TransactionEntity>> =
+        transactionDao.observeAll().map { list ->
+            list.map { tx ->
+                val revealed = revealRawText(tx.rawText)
+                if (revealed == tx.rawText) tx else tx.copy(rawText = revealed)
+            }
+        }
 
     fun observeExclusionRules(): Flow<List<ExclusionRuleEntity>> = exclusionRuleDao.observeAll()
 
     fun observeBudget(yearMonth: String): Flow<BudgetEntity?> = budgetDao.observeBudget(yearMonth)
 
-    fun observePendingDuplicates(): Flow<List<PendingDuplicateEntity>> = pendingDuplicateDao.observeAll()
+    fun observePendingDuplicates(): Flow<List<PendingDuplicateEntity>> =
+        pendingDuplicateDao.observeAll().map { list ->
+            list.map { item ->
+                val revealed = revealRawText(item.rawText)
+                if (revealed == item.rawText) item else item.copy(rawText = revealed)
+            }
+        }
 
     fun observeCategoryRules(): Flow<List<CounterpartyCategoryRuleEntity>> = categoryRuleDao.observeAll()
 
@@ -151,6 +168,7 @@ class LedgerRepository(
 
         val isExcluded = matchedRule != null
         val excludedReason = matchedRule?.let { "规则排除：${it.pattern}" }
+        val storedRawText = prepareRawTextForStorage(normalizedParsed.rawText)
 
         val entity = TransactionEntity(
             amountCents = normalizedParsed.amountCents,
@@ -161,7 +179,7 @@ class LedgerRepository(
             cardLast4 = normalizedParsed.cardLast4,
             bankName = normalizedParsed.bankName,
             note = normalizedParsed.note,
-            rawText = normalizedParsed.rawText,
+            rawText = storedRawText,
             timestamp = normalizedParsed.timestamp,
             dedupKey = dedupKey,
             isExcluded = isExcluded,
@@ -223,8 +241,13 @@ class LedgerRepository(
             incoming.note.isBlank() || existing.note.contains(incoming.note) -> existing.note
             else -> "${existing.note} · ${incoming.note}"
         }
-        val mergedRaw = if (incoming.rawText.length > existing.rawText.length) {
-            incoming.rawText
+        val existingPlainRaw = revealRawText(existing.rawText)
+        val incomingSanitizedRaw = PrivacySanitizer.sanitizeForStorage(
+            incoming.rawText,
+            minimalMode = isMinimalRawStorage()
+        )
+        val mergedRaw = if (incomingSanitizedRaw.length > existingPlainRaw.length) {
+            protectRawText(incomingSanitizedRaw)
         } else {
             existing.rawText
         }
@@ -264,12 +287,13 @@ class LedgerRepository(
         existing: TransactionEntity?,
         reason: String
     ): IngestStatus {
+        val storedRawText = prepareRawTextForStorage(parsed.rawText)
         val alreadyQueued = pendingDuplicateDao.countMatchingPending(
             amountCents = parsed.amountCents,
             timestamp = parsed.timestamp,
             counterparty = parsed.counterparty,
             sourceName = parsed.source.name,
-            rawText = parsed.rawText
+            rawText = storedRawText
         )
         if (alreadyQueued > 0) {
             return IngestStatus.SKIPPED_DUPLICATE
@@ -304,7 +328,7 @@ class LedgerRepository(
                 cardLast4 = parsed.cardLast4,
                 bankName = parsed.bankName,
                 note = parsed.note,
-                rawText = parsed.rawText,
+                rawText = storedRawText,
                 timestamp = parsed.timestamp,
                 dedupKey = dedupKey,
                 existingTransactionId = existing?.id,
@@ -313,6 +337,43 @@ class LedgerRepository(
             )
         )
         return IngestStatus.PENDING_DUPLICATE
+    }
+
+    private fun prepareRawTextForStorage(raw: String): String {
+        val sanitized = PrivacySanitizer.sanitizeForStorage(raw, minimalMode = isMinimalRawStorage())
+        return if (sanitized.isEmpty()) "" else protectRawText(sanitized)
+    }
+
+    /**
+     * 对历史数据库中的原始短信/通知原文进行批量脱敏并用硬件密钥重新加密，消除历史明文残留。
+     */
+    suspend fun hardenHistoricalRawTexts(): Int {
+        val all = transactionDao.getAllOnce()
+        val updated = mutableListOf<TransactionEntity>()
+        for (tx in all) {
+            if (tx.rawText.isBlank()) continue
+            val plain = revealRawText(tx.rawText)
+            val hardened = prepareRawTextForStorage(plain)
+            if (hardened != tx.rawText) {
+                updated += tx.copy(rawText = hardened)
+            }
+        }
+        if (updated.isNotEmpty()) {
+            transactionDao.updateAll(updated)
+        }
+        return updated.size
+    }
+
+    /**
+     * 一键彻底清空历史账单中的原始短信/通知原文（不影响金额、商户、分类、备注与任何统计数据）。
+     */
+    suspend fun purgeAllHistoricalRawTexts(): Int {
+        val all = transactionDao.getAllOnce()
+        val updated = all.filter { it.rawText.isNotEmpty() }.map { it.copy(rawText = "") }
+        if (updated.isNotEmpty()) {
+            transactionDao.updateAll(updated)
+        }
+        return updated.size
     }
 
     suspend fun approvePendingDuplicate(item: PendingDuplicateEntity): Boolean {
@@ -336,7 +397,7 @@ class LedgerRepository(
                 cardLast4 = item.cardLast4,
                 bankName = item.bankName,
                 note = item.note,
-                rawText = item.rawText,
+                rawText = prepareRawTextForStorage(revealRawText(item.rawText)),
                 timestamp = item.timestamp,
                 dedupKey = uniqueKey,
                 isExcluded = isExcluded,
@@ -436,11 +497,11 @@ class LedgerRepository(
     }
 
     suspend fun updateTransactionCategory(entity: TransactionEntity, category: ExpenseCategory) {
-        transactionDao.update(entity.copy(category = category))
+        transactionDao.update(entity.copy(category = category, rawText = prepareRawTextForStorage(entity.rawText)))
     }
 
     suspend fun updateTransactionTimestamp(entity: TransactionEntity, newTimestamp: Long) {
-        transactionDao.update(entity.copy(timestamp = newTimestamp))
+        transactionDao.update(entity.copy(timestamp = newTimestamp, rawText = prepareRawTextForStorage(entity.rawText)))
     }
 
     suspend fun updateTransactionCounterparty(entity: TransactionEntity, newCounterparty: String) {
@@ -451,7 +512,8 @@ class LedgerRepository(
         transactionDao.update(
             entity.copy(
                 counterparty = cleaned,
-                category = nextCategory
+                category = nextCategory,
+                rawText = prepareRawTextForStorage(entity.rawText)
             )
         )
     }

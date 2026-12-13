@@ -1,7 +1,7 @@
 {
-    "versionCode":  18,
-    "versionName":  "1.4.9",
-    "apkUrl":  "https://github.com/yarmurasame/smart-ledger/releases/download/v1.4.9/smart-ledger-v1.4.9-debug.apk",
-    "releaseNotes":  "1. 针对微信支付弹出「风险交易提醒」做防风控加固：无障碍服务在密码输入/指纹校验/收银台确认页自动零触碰跳过，并默认开启「跳过微信无障碍读屏（防微信风险交易提醒）」避让开关\n2. 新增「入账简短提示通知（自动消失）」：每成功记一笔消费/收入即弹出静默极简横幅（如「已记账 -¥19.80 / 瑞幸咖啡 · 餐饮美食 · 微信」），约 4.5 秒后自动从通知栏消失，批量导入与历史扫描不刷屏",
-    "sha256":  "1e674d721a29d7fed61b65ff3c724967cc11eafb1320d50b81cb6cf0b10ba514"
+    "versionCode":  19,
+    "versionName":  "1.5.0",
+    "apkUrl":  "https://github.com/yarmurasame/smart-ledger/releases/download/v1.5.0/smart-ledger-v1.5.0-debug.apk",
+    "releaseNotes":  "1. 硬件级字段加密与原文最小化：基于 Android Keystore AES-256-GCM 对落盘原始短信/通知文本自动脱敏并硬件加密（向后兼容旧记录），新增「极简存储（不留原文）」开关及「一键加密/清空历史原文」工具\n2. 界面防劫持与高危操作二次验证：全局启用防悬浮窗点击劫持（Tapjacking）；开启应用隐私锁后，清空全部账单、关闭日志脱敏、修改自定义更新源、清空历史原文均需二次指纹/锁屏验证\n3. 自动更新强校验升级：强制校验 64 位 SHA-256 完整性摘要，GitHub 源逐跳锁定官方下载域名白名单，拦截伪造/篡改跳转\n4. 隐私细节全面加固：剪贴板复制日志打敏感隐藏标记并 60 秒自动清空；排障采集开关 10 分钟自动复原；增强验证码/空格卡号脱敏与整数/IPv4-mapped IPv6 防 SSRF；新增 7 项本地实时安全体检看板",
+    "sha256":  "d534d29b2faeffd34b06336befa715cad60370fc8e3c21214afb7fd3936a7383"
 }

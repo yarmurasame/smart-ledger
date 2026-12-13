@@ -47,6 +47,13 @@ object AppUpdateManager {
     private const val MAX_APK_BYTES = 80L * 1024L * 1024L // 80 MB 安装包体积上限
     private val sha256ExactRegex = Regex("^[0-9a-fA-F]{64}$")
     private val sha256InBodyRegex = Regex("(?i)sha-?256\\s*[:：=]\\s*`?([0-9a-f]{64})`?")
+    private val githubAllowedHosts = setOf(
+        "github.com",
+        "api.github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com"
+    )
 
     fun cleanupOldUpdateFiles(context: Context) {
         runCatching {
@@ -110,6 +117,23 @@ object AppUpdateManager {
         return PrivacySanitizer.isSafePublicHttpsUrl(rawUrl)
     }
 
+    internal fun isGitHubRepoSource(rawSource: String): Boolean {
+        val trimmed = rawSource.trim()
+        if (Regex("^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$").matches(trimmed)) return true
+        return runCatching {
+            val host = URI(trimmed).host?.lowercase(Locale.ROOT).orEmpty()
+            host == "api.github.com" || host == "github.com"
+        }.getOrDefault(false)
+    }
+
+    internal fun isAllowedGitHubDownloadUrl(rawUrl: String): Boolean {
+        if (!isSafeHttpsUrl(rawUrl)) return false
+        return runCatching {
+            val host = URI(rawUrl.trim()).host?.lowercase(Locale.ROOT)?.trimEnd('.') ?: return false
+            host in githubAllowedHosts || host.endsWith(".githubusercontent.com")
+        }.getOrDefault(false)
+    }
+
     internal fun normalizeSha256(raw: String?): String? {
         val cleaned = raw?.trim()?.lowercase(Locale.ROOT).orEmpty()
         return cleaned.takeIf { sha256ExactRegex.matches(it) }
@@ -122,18 +146,22 @@ object AppUpdateManager {
 
     /**
      * 手动跟随 HTTPS 重定向（最多 5 跳），每一跳都强制校验公开 HTTPS 地址，
-     * 防止重定向降级到明文 HTTP 或跳转到局域网/本机私网（SSRF）。
+     * 若启用 GitHub 源锁定，还会要求每一跳目标均属于 GitHub 官方下载域。
      */
     private fun openValidatedHttpsConnection(
         initialUrl: String,
         headers: Map<String, String>,
         connectTimeoutMs: Int,
-        readTimeoutMs: Int
+        readTimeoutMs: Int,
+        enforceGitHubHosts: Boolean = false
     ): Pair<HttpURLConnection, Int> {
         var currentUrl = initialUrl
         for (hop in 0..MAX_REDIRECTS) {
             if (!isSafeHttpsUrl(currentUrl)) {
                 throw SecurityException("安全拦截：请求地址非安全公开 HTTPS（拒绝明文或内网地址）")
+            }
+            if (enforceGitHubHosts && !isAllowedGitHubDownloadUrl(currentUrl)) {
+                throw SecurityException("安全拦截：安装包下载被重定向到非 GitHub 官方域名，已中止")
             }
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -157,6 +185,10 @@ object AppUpdateManager {
             if (!conn.url.protocol.equals("https", ignoreCase = true) || !isSafeHttpsUrl(conn.url.toString())) {
                 conn.disconnect()
                 throw SecurityException("安全拦截：连接被重定向到不安全地址")
+            }
+            if (enforceGitHubHosts && !isAllowedGitHubDownloadUrl(conn.url.toString())) {
+                conn.disconnect()
+                throw SecurityException("安全拦截：最终下载地址不属于 GitHub 官方域名")
             }
             return conn to code
         }
@@ -212,6 +244,12 @@ object AppUpdateManager {
                 ?: return UpdateCheckResult.Error("更新清单格式无效或未找到可下载的 APK 链接")
             if (!isSafeHttpsUrl(info.apkUrl)) {
                 return UpdateCheckResult.Error("安全拦截：安装包下载地址不是安全的公开 HTTPS 链接，已阻止下载")
+            }
+            if (isGitHubRepoSource(source) && !isAllowedGitHubDownloadUrl(info.apkUrl)) {
+                return UpdateCheckResult.Error("安全拦截：GitHub 更新源返回了非官方域名下载链接，已阻止")
+            }
+            if (normalizeSha256(info.sha256) == null) {
+                return UpdateCheckResult.Error("安全拦截：远端版本缺少 SHA-256 完整性摘要，已拒绝不安全更新")
             }
 
             if (isNewerVersion(info.versionName, info.versionCode, currentVersionName, currentVersionCode)) {
@@ -317,10 +355,20 @@ object AppUpdateManager {
         apkUrl: String,
         versionName: String,
         expectedSha256: String? = null,
+        expectedSource: String = DEFAULT_UPDATE_SOURCE,
+        requireSha256: Boolean = true,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ): File {
         if (!isSafeHttpsUrl(apkUrl)) {
             throw SecurityException("安全拦截：仅允许通过公开 HTTPS 地址下载安装包")
+        }
+        val enforceGitHub = isGitHubRepoSource(expectedSource)
+        if (enforceGitHub && !isAllowedGitHubDownloadUrl(apkUrl)) {
+            throw SecurityException("安全拦截：GitHub 源仅允许从 GitHub 官方域名下载安装包")
+        }
+        val normalizedExpected = normalizeSha256(expectedSha256)
+        if (requireSha256 && normalizedExpected == null) {
+            throw SecurityException("安全拦截：缺少有效的 SHA-256 完整性摘要，已拒绝下载安装包")
         }
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
         // 清理旧版本缓存 APK 与残余分片
@@ -338,7 +386,8 @@ object AppUpdateManager {
                 initialUrl = apkUrl,
                 headers = mapOf("User-Agent" to "SmartLedger-Android/${BuildConfig.VERSION_NAME}"),
                 connectTimeoutMs = 15_000,
-                readTimeoutMs = 30_000
+                readTimeoutMs = 30_000,
+                enforceGitHubHosts = enforceGitHub
             )
             conn = pair.first
             val code = pair.second
@@ -373,8 +422,7 @@ object AppUpdateManager {
                 throw IllegalStateException("下载的文件过小，可能不是有效的 APK 安装包")
             }
 
-            // 1. 若远端清单提供了 SHA-256 摘要，先校验安装包完整性
-            val normalizedExpected = normalizeSha256(expectedSha256)
+            // 1. 校验安装包 SHA-256 完整性摘要
             if (normalizedExpected != null) {
                 val actualSha = shaDigest.digest().joinToString("") { "%02x".format(it) }
                 if (!actualSha.equals(normalizedExpected, ignoreCase = true)) {

@@ -670,6 +670,26 @@ class LedgerViewModel(
         }
     }
 
+    fun hardenHistoricalRawTexts() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val count = repository.hardenHistoricalRawTexts()
+            _toastMessages.tryEmit(
+                if (count > 0) "已将 $count 条历史记录的原始文本脱敏并硬件加密"
+                else "历史记录原始文本均已处于脱敏加密或极简状态"
+            )
+        }
+    }
+
+    fun purgeHistoricalRawTexts() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val count = repository.purgeAllHistoricalRawTexts()
+            _toastMessages.tryEmit(
+                if (count > 0) "已清空 $count 条历史记录的原始短信/通知原文（账单金额与统计不受影响）"
+                else "当前没有需要清理的原始文本记录"
+            )
+        }
+    }
+
     fun addExclusionRule(
         pattern: String,
         matchType: ExclusionMatchType,
@@ -886,11 +906,13 @@ class LedgerViewModel(
             )
             val downloadResult = withContext(Dispatchers.IO) {
                 runCatching {
+                    val source = AppUpdateManager.getUpdateSource(context)
                     AppUpdateManager.downloadApk(
                         context = context,
                         apkUrl = update.apkUrl,
                         versionName = update.versionName,
-                        expectedSha256 = update.sha256
+                        expectedSha256 = update.sha256,
+                        expectedSource = source
                     ) { downloaded, total ->
                         val progress = if (total > 0L) {
                             (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)

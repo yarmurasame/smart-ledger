@@ -5,6 +5,7 @@ import com.smartledger.app.data.local.LedgerDatabase
 import com.smartledger.app.data.repository.LedgerRepository
 import com.smartledger.app.domain.currency.ExchangeRateManager
 import com.smartledger.app.security.SecurityPreferences
+import com.smartledger.app.security.SensitiveFieldCipher
 import com.smartledger.app.service.BudgetNotifier
 import com.smartledger.app.service.NotificationDebugStore
 import com.smartledger.app.update.AppUpdateManager
@@ -34,7 +35,10 @@ class SmartLedgerApp : Application() {
             pendingDuplicateDao = database.pendingDuplicateDao(),
             categoryRuleDao = database.counterpartyCategoryRuleDao(),
             onBudgetAlert = { info -> budgetNotifier.notifyBudgetAlert(info) },
-            onTransactionRecorded = { notice -> budgetNotifier.notifyTransactionRecorded(notice) }
+            onTransactionRecorded = { notice -> budgetNotifier.notifyTransactionRecorded(notice) },
+            isMinimalRawStorage = { SecurityPreferences.isMinimalRawStorageEnabled(this) },
+            protectRawText = { plain -> SensitiveFieldCipher.encrypt(plain) },
+            revealRawText = { stored -> SensitiveFieldCipher.decrypt(stored) }
         )
     }
 }

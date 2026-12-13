@@ -1,8 +1,13 @@
 package com.smartledger.app.ui.screens
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
@@ -54,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,6 +72,8 @@ import com.smartledger.app.data.model.ExclusionRuleEntity
 import com.smartledger.app.domain.currency.CurrencyCode
 import com.smartledger.app.domain.currency.ExchangeRateManager
 import com.smartledger.app.domain.parser.AmountParser
+import com.smartledger.app.security.SecurityAuditor
+import com.smartledger.app.security.SecurityCheckLevel
 import com.smartledger.app.security.SecuritySettingsSnapshot
 import com.smartledger.app.service.NotificationDebugStore
 import com.smartledger.app.ui.AppSection
@@ -111,6 +119,9 @@ fun RulesAndSettingsScreen(
     onLockAppNow: () -> Unit,
     onToggleScreenPrivacy: (Boolean) -> Unit,
     onToggleDebugSanitization: (Boolean) -> Unit,
+    onToggleMinimalRawStorage: (Boolean) -> Unit,
+    onHardenHistoricalRawTexts: () -> Unit,
+    onPurgeHistoricalRawTexts: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onRequestIgnoreBatteryOptimization: () -> Unit,
@@ -137,6 +148,9 @@ fun RulesAndSettingsScreen(
     var updateSourceInput by remember(updateState.updateSource) { mutableStateOf(updateState.updateSource) }
     var autoCheckInput by remember(updateState.autoCheckEnabled) { mutableStateOf(updateState.autoCheckEnabled) }
     var showClearAllDialog by remember { mutableStateOf(false) }
+    var showPurgeRawConfirmDialog by remember { mutableStateOf(false) }
+    var showAuditDetails by remember { mutableStateOf(false) }
+    var auditRefreshNonce by remember { mutableStateOf(0) }
 
     // 板块折叠状态（默认仅展开「采集与导入」，其余紧凑折叠，点击即展开）
     var expandedSections by remember { mutableStateOf(setOf(AppSection.MORE_CAPTURE_IMPORT)) }
@@ -655,9 +669,16 @@ fun RulesAndSettingsScreen(
                                                     if (logText.isBlank()) {
                                                         Toast.makeText(context, "暂无捕获日志", Toast.LENGTH_SHORT).show()
                                                     } else {
-                                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                                        cm.setPrimaryClip(ClipData.newPlainText("smart_ledger_notify_log", logText))
-                                                        Toast.makeText(context, "已复制最近通知诊断日志", Toast.LENGTH_SHORT).show()
+                                                        copySensitiveTextWithAutoClear(
+                                                            context = context,
+                                                            label = "smart_ledger_notify_log",
+                                                            text = logText
+                                                        )
+                                                        Toast.makeText(
+                                                            context,
+                                                            "已安全复制日志（已隐藏系统预览，60 秒后自动清空剪贴板）",
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
                                                     }
                                                 },
                                                 enabled = debugEntries.isNotEmpty()
@@ -1012,12 +1033,20 @@ fun RulesAndSettingsScreen(
             }
 
             AppSection.MORE_PRIVACY_SECURITY -> {
+                val auditReport = remember(
+                    securityState,
+                    updateState.updateSource,
+                    captureAllApps,
+                    traceAccessibilityNodes,
+                    auditRefreshNonce
+                ) {
+                    SecurityAuditor.runAudit(context, securityState, updateState.updateSource)
+                }
                 val secSummary = buildString {
+                    append("安全分 ${auditReport.score}/100")
+                    if (auditReport.riskCount > 0) append(" · ${auditReport.riskCount} 项风险")
+                    append(" · ")
                     append(if (securityState.appLockEnabled) "隐私锁已开" else "隐私锁未开")
-                    append(" · ")
-                    append(if (securityState.screenPrivacyEnabled) "防截屏已开" else "允许截屏")
-                    append(" · ")
-                    append(if (securityState.debugSanitizationEnabled) "日志已脱敏" else "日志未脱敏")
                 }
                 CollapsibleMoreCard(
                     title = "隐私与安全防护",
@@ -1026,6 +1055,102 @@ fun RulesAndSettingsScreen(
                     onToggle = { toggleSectionExpanded(section) }
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        // 1. 实时本地安全体检看板
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { showAuditDetails = !showAuditDetails },
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "本地安全体检：${auditReport.score} / 100 分",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = when {
+                                                auditReport.riskCount > 0 ->
+                                                    "发现 ${auditReport.riskCount} 项高风险、${auditReport.warnCount} 项建议，点击展开查看"
+                                                auditReport.warnCount > 0 ->
+                                                    "无高风险项 · ${auditReport.warnCount} 项可进一步加固，点击展开查看"
+                                                else ->
+                                                    "全部 7 项本地环境与防护指标已达标"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (auditReport.riskCount > 0) {
+                                                MaterialTheme.colorScheme.error
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        TextButton(onClick = {
+                                            auditRefreshNonce++
+                                            showAuditDetails = true
+                                        }) {
+                                            Text("复检")
+                                        }
+                                        Icon(
+                                            imageVector = if (showAuditDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                            contentDescription = null
+                                        )
+                                    }
+                                }
+                                AnimatedVisibility(visible = showAuditDetails) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        auditReport.items.forEach { item ->
+                                            val tagColor = when (item.level) {
+                                                SecurityCheckLevel.PASS -> Color(0xFF4CAF50)
+                                                SecurityCheckLevel.WARN -> Color(0xFFFFA000)
+                                                SecurityCheckLevel.RISK -> MaterialTheme.colorScheme.error
+                                            }
+                                            val tagText = when (item.level) {
+                                                SecurityCheckLevel.PASS -> "通过"
+                                                SecurityCheckLevel.WARN -> "建议"
+                                                SecurityCheckLevel.RISK -> "风险"
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.Top
+                                            ) {
+                                                Text(
+                                                    text = "[$tagText]",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = tagColor
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = item.title,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                    Text(
+                                                        text = item.detail,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1036,7 +1161,7 @@ fun RulesAndSettingsScreen(
                                 Text(
                                     text = when {
                                         securityState.appLockEnabled ->
-                                            "已开启 · 启动及退到后台超 30 秒自动锁定"
+                                            "已开启 · 后台超 30 秒自动锁定，清空账单/改更新源/关脱敏均需二次验证"
                                         deviceSecureAvailable ->
                                             "未开启 · 开启后可防止他人翻看本地消费记录"
                                         else ->
@@ -1099,10 +1224,37 @@ fun RulesAndSettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
+                                Text("极简存储：不留原始短信与通知原文", fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = if (securityState.minimalRawStorageEnabled) {
+                                        "已开启 · 仅保存金额/商户/时间/分类，绝不落盘原始短信或通知文本"
+                                    } else {
+                                        "关闭状态 · 新入账原文将先脱敏再用 Keystore AES-256-GCM 硬件密钥加密"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (securityState.minimalRawStorageEnabled) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                            Switch(
+                                checked = securityState.minimalRawStorageEnabled,
+                                onCheckedChange = onToggleMinimalRawStorage
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text("诊断日志敏感信息自动脱敏", fontWeight = FontWeight.SemiBold)
                                 Text(
                                     text = if (securityState.debugSanitizationEnabled) {
-                                        "已开启（推荐）· 自动打码余额/卡号/手机号"
+                                        "已开启（推荐）· 自动打码余额/验证码/卡号/手机号/身份证"
                                     } else {
                                         "已关闭 · 仅建议短时排障使用"
                                     },
@@ -1118,6 +1270,24 @@ fun RulesAndSettingsScreen(
                                 checked = securityState.debugSanitizationEnabled,
                                 onCheckedChange = { onToggleDebugSanitization(it) }
                             )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onHardenHistoricalRawTexts,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("加密历史原文")
+                            }
+                            OutlinedButton(
+                                onClick = { showPurgeRawConfirmDialog = true },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("清空历史原文")
+                            }
                         }
 
                         Surface(
@@ -1146,7 +1316,10 @@ fun RulesAndSettingsScreen(
                                     )
                                 }
                                 Text(
-                                    text = "• 纯离线存储，禁云备份/迁移；全链路公开 HTTPS + 防抓包\n• 更新校验 SHA-256 + 签名指纹一致 + 防降级；导入防 XXE / Zip 炸弹",
+                                    text = "• 硬件级 Keystore AES-256-GCM 加密原始文本；纯离线禁云备份/迁移\n" +
+                                        "• 防悬浮窗点击劫持（Tapjacking）；剪贴板敏感标记 + 60 秒自动清空\n" +
+                                        "• 更新强制 SHA-256 + GitHub 官方域锁 + 同签名指纹 + 防降级\n" +
+                                        "• 全链路公开 HTTPS 拒抓包证书 + 防 SSRF 变形；排障开关 10 分钟自动复原",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1487,6 +1660,62 @@ fun RulesAndSettingsScreen(
             }
         )
     }
+
+    if (showPurgeRawConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showPurgeRawConfirmDialog = false },
+            title = { Text("清空全部历史原始原文？") },
+            text = {
+                Text("将彻底清除本地所有账单中的原始短信与通知文本，仅保留金额、商户、时间、分类与备注，不影响任何记账统计。")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onPurgeHistoricalRawTexts()
+                        showPurgeRawConfirmDialog = false
+                    }
+                ) {
+                    Text("确认清空原文")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPurgeRawConfirmDialog = false }) { Text("取消") }
+            }
+        )
+    }
+}
+
+private val clipboardClearHandler = Handler(Looper.getMainLooper())
+private var pendingClipboardClearTask: Runnable? = null
+
+private fun copySensitiveTextWithAutoClear(context: Context, label: String, text: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    val clip = ClipData.newPlainText(label, text).apply {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            description.extras = PersistableBundle().apply {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+        }
+    }
+    cm.setPrimaryClip(clip)
+
+    pendingClipboardClearTask?.let { clipboardClearHandler.removeCallbacks(it) }
+    val appCtx = context.applicationContext
+    val task = Runnable {
+        runCatching {
+            val manager = appCtx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@runCatching
+            val currentLabel = manager.primaryClipDescription?.label?.toString()
+            if (currentLabel == label) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    manager.clearPrimaryClip()
+                } else {
+                    manager.setPrimaryClip(ClipData.newPlainText("", ""))
+                }
+            }
+        }
+    }
+    pendingClipboardClearTask = task
+    clipboardClearHandler.postDelayed(task, 60_000L)
 }
 
 @Composable

@@ -11,6 +11,11 @@ object PrivacySanitizer {
         "(可用余额|当前余额|账户余额|余额|可用额度|剩余额度|信用额度|活期余额)\\s*[:：]?\\s*(?:人民币|RMB|CNY|USD|美元|马币|MYR|RM|日元|JPY|[¥￥$])?\\s*\\d[\\d,]*(?:\\.\\d{1,2})?",
         RegexOption.IGNORE_CASE
     )
+    private val otpCodeRegex = Regex(
+        "(验证码|校验码|动态码|动态密码|确认码|安全码|OTP|verification\\s+code)\\s*[:：为是]?\\s*(\\d{4,8})",
+        RegexOption.IGNORE_CASE
+    )
+    private val spacedCardRegex = Regex("(?<!\\d)(\\d{4})[\\s-]\\d{4}[\\s-]\\d{4}[\\s-](\\d{3,4})(?!\\d)")
     private val idCardRegex = Regex("(?<!\\d)([1-9]\\d{5})(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])\\d{3}[\\dXx](?!\\d)")
     private val longCardOrAccountRegex = Regex("(?<!\\d)(\\d{4})\\d{4,11}(\\d{4})(?!\\d)")
     private val cnPhoneRegex = Regex("(?<!\\d)(1[3-9]\\d)\\d{4}(\\d{4})(?!\\d)")
@@ -21,10 +26,12 @@ object PrivacySanitizer {
     private val repeatedGroupWildcardRegex = Regex("\\([^()]*\\{[\\d,]+\\}[^()]*\\)\\s*(?:[+*]|\\{\\d*,)")
 
     const val MAX_REGEX_PATTERN_LENGTH = 128
+    const val MAX_STORED_RAW_TEXT_LENGTH = 320
 
     /**
-     * 对诊断日志文本进行敏感信息脱敏：
+     * 对诊断日志与落盘原文进行敏感信息脱敏：
      * - 掩码余额/可用额度数字（保留标签词，便于核对解析行为）
+     * - 掩码短信验证码/动态码、带空格/连字符的银行卡号
      * - 掩码 18 位身份证号、12~19 位银行卡号/长流水账号、11 位手机号、邮箱用户名
      * - 保留支付金额、商户名和交易关键词，不影响排障
      */
@@ -32,11 +39,26 @@ object PrivacySanitizer {
         if (raw.isBlank()) return raw
         var out = raw
         out = balanceRegex.replace(out) { m -> "${m.groupValues[1]} ***" }
+        out = otpCodeRegex.replace(out) { m -> "${m.groupValues[1]} ******" }
+        out = spacedCardRegex.replace(out) { m -> "${m.groupValues[1]} **** **** ${m.groupValues[2]}" }
         out = idCardRegex.replace(out) { m -> "${m.groupValues[1]}**********" }
         out = longCardOrAccountRegex.replace(out) { m -> "${m.groupValues[1]}****${m.groupValues[2]}" }
         out = cnPhoneRegex.replace(out) { m -> "${m.groupValues[1]}****${m.groupValues[2]}" }
         out = emailRegex.replace(out) { m -> "${m.groupValues[1]}***${m.groupValues[2]}" }
         return out
+    }
+
+    /**
+     * 对落盘到数据库的原始短信/通知文本执行脱敏与长度截断（数据最小化）。
+     */
+    fun sanitizeForStorage(raw: String, minimalMode: Boolean = false): String {
+        if (minimalMode || raw.isBlank()) return ""
+        val sanitized = sanitizeLogText(raw.trim())
+        return if (sanitized.length > MAX_STORED_RAW_TEXT_LENGTH) {
+            sanitized.take(MAX_STORED_RAW_TEXT_LENGTH - 1) + "…"
+        } else {
+            sanitized
+        }
     }
 
     /**
@@ -82,6 +104,16 @@ object PrivacySanitizer {
 
     internal fun isPrivateOrLocalHost(host: String): Boolean {
         val clean = host.lowercase(Locale.ROOT).trim().removePrefix("[").removeSuffix("]")
+        if (clean.isEmpty()) return true
+        // 拦截纯十进制/十六进制整数 IP 绕过（如 2130706433 / 0x7f000001）
+        if (Regex("^\\d+$").matches(clean) || Regex("^0x[0-9a-f]+$").matches(clean)) {
+            return true
+        }
+        // 拦截 IPv4-mapped IPv6（如 ::ffff:127.0.0.1 或 ::ffff:7f00:1）
+        if (clean.startsWith("::ffff:")) {
+            val mapped = clean.removePrefix("::ffff:")
+            if (isPrivateOrLocalHost(mapped) || !mapped.contains(".")) return true
+        }
         if (clean == "localhost" ||
             clean.endsWith(".localhost") ||
             clean.endsWith(".local") ||
@@ -95,12 +127,15 @@ object PrivacySanitizer {
         ) {
             return true
         }
-        val ipv4 = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$").matchEntire(clean)
-        if (ipv4 != null) {
-            val a = ipv4.groupValues[1].toIntOrNull() ?: return true
-            val b = ipv4.groupValues[2].toIntOrNull() ?: return true
-            val c = ipv4.groupValues[3].toIntOrNull() ?: return true
-            val d = ipv4.groupValues[4].toIntOrNull() ?: return true
+        // 拦截所有点分纯数字 / 八进制 / 十六进制 IP 变形（如 0177.0.0.1、0x7f.0.0.1、127.1）
+        val dotParts = clean.split('.')
+        if (dotParts.size in 2..4 && dotParts.all { Regex("^(?:\\d+|0x[0-9a-f]+)$").matches(it) }) {
+            if (dotParts.size != 4) return true
+            if (dotParts.any { it.startsWith("0x") || (it.length > 1 && it.startsWith("0")) }) return true
+            val a = dotParts[0].toIntOrNull() ?: return true
+            val b = dotParts[1].toIntOrNull() ?: return true
+            val c = dotParts[2].toIntOrNull() ?: return true
+            val d = dotParts[3].toIntOrNull() ?: return true
             if (a > 255 || b > 255 || c > 255 || d > 255) return true
             if (a == 0 || a == 10 || a == 127) return true
             if (a == 169 && b == 254) return true

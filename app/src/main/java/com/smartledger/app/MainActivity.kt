@@ -94,6 +94,7 @@ import com.smartledger.app.ui.screens.RulesAndSettingsScreen
 import com.smartledger.app.ui.screens.StatsScreen
 import com.smartledger.app.ui.screens.TransactionsScreen
 import com.smartledger.app.ui.theme.SmartLedgerTheme
+import com.smartledger.app.update.AppUpdateManager
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -104,6 +105,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         SectionPreferences.init(this)
+        // 防点击劫持（Tapjacking）：窗口被其他悬浮窗遮挡时自动拒绝触摸事件
+        window.decorView.filterTouchesWhenObscured = true
         applyScreenPrivacyFlag(SecurityPreferences.isScreenPrivacyEnabled(this))
         setContent {
             SmartLedgerTheme {
@@ -201,6 +204,21 @@ private fun SmartLedgerRoot(
                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             }
         )
+    }
+
+    /**
+     * 高危敏感操作二次验证护盾：已开启应用隐私锁时，要求先通过指纹/锁屏认证再执行。
+     */
+    fun runSensitiveAction(
+        title: String,
+        subtitle: String,
+        action: () -> Unit
+    ) {
+        if (securityState.appLockEnabled && AppLockAuthenticator.isDeviceSecure(context)) {
+            triggerAuth(title = title, subtitle = subtitle, onVerified = action)
+        } else {
+            action()
+        }
     }
 
     LaunchedEffect(securityState.screenPrivacyEnabled) {
@@ -375,7 +393,14 @@ private fun SmartLedgerRoot(
                     onApplyCategoryToCounterparty = viewModel::applyCategoryToCounterparty,
                     onDelete = viewModel::deleteTransaction,
                     onDeleteBatch = viewModel::deleteTransactions,
-                    onDeleteAll = viewModel::deleteAllTransactions,
+                    onDeleteAll = {
+                        runSensitiveAction(
+                            title = "确认清空全部账单",
+                            subtitle = "请验证身份以永久清空本地全部记账流水"
+                        ) {
+                            viewModel.deleteAllTransactions()
+                        }
+                    },
                     onApprovePendingDuplicate = viewModel::approvePendingDuplicate,
                     onDismissPendingDuplicate = viewModel::dismissPendingDuplicate,
                     onApproveAllPendingDuplicates = viewModel::approveAllPendingDuplicates,
@@ -486,13 +511,37 @@ private fun SmartLedgerRoot(
                         ).show()
                     },
                     onToggleDebugSanitization = { enabled ->
-                        SecurityPreferences.setDebugSanitizationEnabled(context, enabled)
-                        NotificationDebugStore.setSanitizationEnabled(enabled)
+                        if (!enabled) {
+                            runSensitiveAction(
+                                title = "关闭诊断日志脱敏",
+                                subtitle = "关闭后将临时显示明文通知日志，请先验证身份"
+                            ) {
+                                SecurityPreferences.setDebugSanitizationEnabled(context, false)
+                                NotificationDebugStore.setSanitizationEnabled(false)
+                                Toast.makeText(context, "已关闭脱敏（仅建议短时排障使用）", Toast.LENGTH_SHORT).show()
+                            }
+                        } else {
+                            SecurityPreferences.setDebugSanitizationEnabled(context, true)
+                            NotificationDebugStore.setSanitizationEnabled(true)
+                            Toast.makeText(context, "已开启诊断日志敏感字段自动脱敏", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onToggleMinimalRawStorage = { enabled ->
+                        SecurityPreferences.setMinimalRawStorageEnabled(context, enabled)
                         Toast.makeText(
                             context,
-                            if (enabled) "已开启诊断日志敏感字段自动脱敏" else "已关闭脱敏（仅建议短时排障使用）",
+                            if (enabled) "已开启极简存储：新入账将不留任何短信/通知原文" else "已恢复脱敏加密存储原始文本",
                             Toast.LENGTH_SHORT
                         ).show()
+                    },
+                    onHardenHistoricalRawTexts = viewModel::hardenHistoricalRawTexts,
+                    onPurgeHistoricalRawTexts = {
+                        runSensitiveAction(
+                            title = "清空历史原始原文",
+                            subtitle = "请验证身份以清除全部历史短信/通知原文（不影响统计）"
+                        ) {
+                            viewModel.purgeHistoricalRawTexts()
+                        }
                     },
                     onOpenNotificationSettings = {
                         val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
@@ -551,9 +600,29 @@ private fun SmartLedgerRoot(
                     onDeleteExclusionRule = viewModel::deleteExclusionRule,
                     onDeleteCategoryRule = viewModel::deleteCategoryRule,
                     onSimulateCapture = viewModel::simulateSampleCapture,
-                    onDeleteAllTransactions = viewModel::deleteAllTransactions,
+                    onDeleteAllTransactions = {
+                        runSensitiveAction(
+                            title = "确认清空全部账单",
+                            subtitle = "请验证身份以永久清空本地全部记账流水"
+                        ) {
+                            viewModel.deleteAllTransactions()
+                        }
+                    },
                     onSaveUpdateSettings = { source, autoCheck ->
-                        viewModel.saveUpdateSettings(context, source, autoCheck)
+                        val trimmed = source.trim()
+                        val changedToCustom = trimmed.isNotEmpty() &&
+                            !trimmed.equals(updateState.updateSource.trim(), ignoreCase = true) &&
+                            !trimmed.equals(AppUpdateManager.DEFAULT_UPDATE_SOURCE, ignoreCase = true)
+                        if (changedToCustom) {
+                            runSensitiveAction(
+                                title = "修改自定义更新源",
+                                subtitle = "变更安装包下载源属于高危操作，请验证身份"
+                            ) {
+                                viewModel.saveUpdateSettings(context, source, autoCheck)
+                            }
+                        } else {
+                            viewModel.saveUpdateSettings(context, source, autoCheck)
+                        }
                     },
                     onCheckUpdateNow = { viewModel.checkForUpdate(context, manual = true) }
                 )

@@ -1,5 +1,7 @@
 package com.smartledger.app.service
 
+import android.os.Handler
+import android.os.Looper
 import com.smartledger.app.security.PrivacySanitizer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,11 +19,16 @@ data class NotificationDebugEntry(
 )
 
 /**
- * 内存级通知监听诊断记录（仅保留最近 40 条，不落盘，默认开启敏感字段脱敏保护）。
+ * 内存级通知监听诊断记录（仅保留最近 40 条，不落盘，默认开启敏感字段脱敏保护；
+ * 临时排障开关 10 分钟后自动关闭并清理，防止忘记关闭导致长期过度监听）。
  */
 object NotificationDebugStore {
     private const val MAX_ENTRIES = 40
+    private const val TEMP_DEBUG_AUTO_OFF_MS = 10 * 60 * 1000L
     private val lock = Any()
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private var captureAllAutoOffTask: Runnable? = null
+    private var traceNodesAutoOffTask: Runnable? = null
 
     private val _serviceConnected = MutableStateFlow(false)
     val serviceConnected: StateFlow<Boolean> = _serviceConnected
@@ -54,10 +61,33 @@ object NotificationDebugStore {
 
     fun setCaptureAllApps(enabled: Boolean) {
         _captureAllApps.value = enabled
+        runCatching {
+            captureAllAutoOffTask?.let { mainHandler.removeCallbacks(it) }
+            captureAllAutoOffTask = null
+            if (enabled) {
+                val task = Runnable {
+                    _captureAllApps.value = false
+                    clear()
+                }
+                captureAllAutoOffTask = task
+                mainHandler.postDelayed(task, TEMP_DEBUG_AUTO_OFF_MS)
+            }
+        }
     }
 
     fun setTraceAccessibilityNodes(enabled: Boolean) {
         _traceAccessibilityNodes.value = enabled
+        runCatching {
+            traceNodesAutoOffTask?.let { mainHandler.removeCallbacks(it) }
+            traceNodesAutoOffTask = null
+            if (enabled) {
+                val task = Runnable {
+                    _traceAccessibilityNodes.value = false
+                }
+                traceNodesAutoOffTask = task
+                mainHandler.postDelayed(task, TEMP_DEBUG_AUTO_OFF_MS)
+            }
+        }
     }
 
     fun setSanitizationEnabled(enabled: Boolean) {
