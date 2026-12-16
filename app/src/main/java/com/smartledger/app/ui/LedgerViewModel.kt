@@ -45,12 +45,16 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.YearMonth
+import java.time.ZoneId
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
@@ -235,92 +239,88 @@ class LedgerViewModel(
         .distinctUntilChanged()
         .flatMapLatest { ym -> repository.observeBudget(ym) }
 
-    private val dbSnapshotFlow = combine(
-        repository.observeAllTransactions(),
-        repository.observeExclusionRules(),
-        currentBudgetFlow,
-        repository.observePendingDuplicates(),
-        repository.observeCategoryRules()
-    ) { allTx, rules, budget, pendingDups, categoryRules ->
-        DbSnapshot(allTx, rules, budget, pendingDups, categoryRules)
-    }
+    // Stage 1: 仅当数据库流水表变动时，在后台线程单遍聚合全库按月汇总（翻月/搜索/筛选不重算）
+    private val txWithMonthlyFlow = repository.observeAllTransactions()
+        .map { allTx ->
+            TxMonthlySnapshot(
+                allTransactions = allTx,
+                monthlySummaries = summarizeMonthsFast(allTx)
+            )
+        }
+        .flowOn(Dispatchers.Default)
 
-    val uiState: StateFlow<LedgerUiState> = combine(
+    // Stage 2: 仅当周期范围或流水变动时，在后台线程算好当期流水与所有统计图表（搜索/筛选芯片不重算）
+    private val periodComputedFlow = combine(
         dateScopeState,
-        filterState,
-        dbSnapshotFlow
-    ) { scope, filter, db ->
-        val allTx = db.allTransactions
-        val rules = db.exclusionRules
-        val budget = db.budget
-        val pendingDups = db.pendingDuplicates
-        val categoryRules = db.categoryRules
-
-        // 全量按月聚合（供年历总览与多月统计瞬间使用）
-        val monthlyMap = allTx
-            .groupBy { timestampToYearMonth(it.timestamp) }
-            .mapValues { (monthKey, list) ->
-                val exp = list.filter { it.type == TransactionType.EXPENSE && !it.isExcluded }
-                    .sumOf { it.amountCents }
-                val inc = list.filter { it.type == TransactionType.INCOME && !it.isExcluded }
-                    .sumOf { it.amountCents }
-                val exc = list.filter { it.type == TransactionType.EXPENSE && it.isExcluded }
-                    .sumOf { it.amountCents }
-                MonthlySummary(
-                    yearMonth = monthKey,
-                    expenseCents = exp,
-                    incomeCents = inc,
-                    excludedExpenseCents = exc,
-                    txCount = list.size
-                )
-            }
-
+        txWithMonthlyFlow
+    ) { scope, txSnap ->
+        val allTx = txSnap.allTransactions
         val (startMs, endMs, dayCount) = resolveDateScopeBounds(scope)
-        val periodTx = allTx.filter { it.timestamp in startMs until endMs }
+        val periodTx = ArrayList<TransactionEntity>(64)
+        var totalValidExpense = 0L
+        var totalValidIncome = 0L
+        var totalExcludedExpense = 0L
+        var excludedCount = 0
+        val validIncome = ArrayList<TransactionEntity>(16)
 
-        val validExpenses = periodTx.filter { it.type == TransactionType.EXPENSE && !it.isExcluded }
-        val validIncome = periodTx.filter { it.type == TransactionType.INCOME && !it.isExcluded }
-        val excludedExpenses = periodTx.filter { it.type == TransactionType.EXPENSE && it.isExcluded }
+        val categoryTotals = LinkedHashMap<ExpenseCategory, LongArray>(12)
+        val sourceTotals = LinkedHashMap<String, Long>(8)
+        val partyTotals = LinkedHashMap<String, LongArray>(32)
 
-        val totalValidExpense = validExpenses.sumOf { it.amountCents }
-        val totalValidIncome = validIncome.sumOf { it.amountCents }
-        val totalExcludedExpense = excludedExpenses.sumOf { it.amountCents }
-        val netExpense = totalValidExpense - totalValidIncome
+        for (tx in allTx) {
+            if (tx.timestamp !in startMs until endMs) continue
+            periodTx.add(tx)
+            when (tx.type) {
+                TransactionType.EXPENSE -> {
+                    if (tx.isExcluded) {
+                        totalExcludedExpense += tx.amountCents
+                        excludedCount++
+                    } else {
+                        totalValidExpense += tx.amountCents
+                        val catAcc = categoryTotals.getOrPut(tx.category) { LongArray(2) }
+                        catAcc[0] += tx.amountCents
+                        catAcc[1] += 1L
 
-        val filtered = periodTx.filter { tx -> matchesLedgerFilter(tx, filter) }
+                        val srcLabel = sourceGroupLabel(tx.source)
+                        sourceTotals[srcLabel] = (sourceTotals[srcLabel] ?: 0L) + tx.amountCents
 
-        val filteredExp = filtered
-            .filter { it.type == TransactionType.EXPENSE && !it.isExcluded }
-            .sumOf { it.amountCents }
-        val filteredInc = filtered
-            .filter { it.type == TransactionType.INCOME && !it.isExcluded }
-            .sumOf { it.amountCents }
+                        val partyAcc = partyTotals.getOrPut(tx.counterparty) { LongArray(2) }
+                        partyAcc[0] += tx.amountCents
+                        partyAcc[1] += 1L
+                    }
+                }
+                TransactionType.INCOME -> {
+                    if (!tx.isExcluded) {
+                        totalValidIncome += tx.amountCents
+                        validIncome.add(tx)
+                    }
+                }
+                TransactionType.TRANSFER -> Unit
+            }
+        }
 
-        val categoryStats = validExpenses
-            .groupBy { it.category }
-            .map { (cat, list) ->
-                val sum = list.sumOf { it.amountCents }
+        val categoryStats = categoryTotals.entries
+            .map { (cat, acc) ->
+                val sum = acc[0]
                 CategoryStat(
                     category = cat,
                     amountCents = sum,
-                    count = list.size,
+                    count = acc[1].toInt(),
                     ratio = if (totalValidExpense > 0L) sum.toFloat() / totalValidExpense.toFloat() else 0f
                 )
             }
             .sortedByDescending { it.amountCents }
 
-        val sourceStats = validExpenses
-            .groupBy { sourceGroupLabel(it.source) }
-            .map { (label, list) -> label to list.sumOf { it.amountCents } }
+        val sourceStats = sourceTotals.entries
+            .map { it.key to it.value }
             .sortedByDescending { it.second }
 
-        val topCounterparties = validExpenses
-            .groupBy { it.counterparty }
-            .map { (party, list) ->
+        val topCounterparties = partyTotals.entries
+            .map { (party, acc) ->
                 CounterpartyStat(
                     counterparty = party,
-                    amountCents = list.sumOf { it.amountCents },
-                    count = list.size
+                    amountCents = acc[0],
+                    count = acc[1].toInt()
                 )
             }
             .sortedByDescending { it.amountCents }
@@ -329,33 +329,93 @@ class LedgerViewModel(
         val effectiveYm = scope.effectiveYearMonth()
         val dailySummaries = buildDailySummariesForMonth(effectiveYm, allTx)
 
-        LedgerUiState(
-            yearMonth = effectiveYm,
-            dateScope = scope,
-            periodLabel = scope.periodLabel(),
+        PeriodComputedSnapshot(
+            scope = scope,
+            effectiveYearMonth = effectiveYm,
             periodDayCount = dayCount,
+            allTransactions = allTx,
+            monthlySummaries = txSnap.monthlySummaries,
+            periodTransactions = periodTx,
+            totalValidExpense = totalValidExpense,
+            totalValidIncome = totalValidIncome,
+            netExpense = totalValidExpense - totalValidIncome,
+            totalExcludedExpense = totalExcludedExpense,
+            excludedCount = excludedCount,
+            validIncomeTransactions = validIncome,
+            categoryStats = categoryStats,
+            sourceStats = sourceStats,
+            topCounterparties = topCounterparties,
+            dailySummaries = dailySummaries
+        )
+    }.flowOn(Dispatchers.Default)
+
+    private val metaSnapshotFlow = combine(
+        repository.observeExclusionRules(),
+        currentBudgetFlow,
+        repository.observePendingDuplicates(),
+        repository.observeCategoryRules()
+    ) { rules, budget, pendingDups, categoryRules ->
+        MetaSnapshot(rules, budget, pendingDups, categoryRules)
+    }
+
+    // Stage 3: 轻量应用当前筛选条件，全程运行在 Dispatchers.Default，零阻塞 UI 主线程
+    val uiState: StateFlow<LedgerUiState> = combine(
+        periodComputedFlow,
+        filterState,
+        metaSnapshotFlow
+    ) { period, filter, meta ->
+        val hasAnyFilter = filter.hideExcluded ||
+            filter.typeFilter != TypeFilter.ALL ||
+            filter.selectedSources.isNotEmpty() ||
+            filter.selectedCategories.isNotEmpty() ||
+            filter.searchQuery.isNotBlank()
+
+        val filtered = if (!hasAnyFilter) {
+            period.periodTransactions
+        } else {
+            period.periodTransactions.filter { tx -> matchesLedgerFilter(tx, filter) }
+        }
+
+        var filteredExp = 0L
+        var filteredInc = 0L
+        if (!hasAnyFilter) {
+            filteredExp = period.totalValidExpense
+            filteredInc = period.totalValidIncome
+        } else {
+            for (tx in filtered) {
+                if (tx.isExcluded) continue
+                if (tx.type == TransactionType.EXPENSE) filteredExp += tx.amountCents
+                else if (tx.type == TransactionType.INCOME) filteredInc += tx.amountCents
+            }
+        }
+
+        LedgerUiState(
+            yearMonth = period.effectiveYearMonth,
+            dateScope = period.scope,
+            periodLabel = period.scope.periodLabel(),
+            periodDayCount = period.periodDayCount,
             filter = filter,
             filteredTransactions = filtered,
             filteredExpenseCents = filteredExp,
             filteredIncomeCents = filteredInc,
-            monthValidExpenseCents = totalValidExpense,
-            monthValidIncomeCents = totalValidIncome,
-            monthNetExpenseCents = netExpense,
-            monthExcludedExpenseCents = totalExcludedExpense,
-            monthExcludedCount = excludedExpenses.size,
-            monthIncomeTransactions = validIncome,
-            budget = budget,
-            categoryStats = categoryStats,
-            sourceStats = sourceStats,
-            topCounterparties = topCounterparties,
-            monthlySummaries = monthlyMap,
-            selectedMonthDailySummaries = dailySummaries,
-            allTransactions = allTx,
-            exclusionRules = rules,
-            categoryRules = categoryRules,
-            pendingDuplicates = pendingDups
+            monthValidExpenseCents = period.totalValidExpense,
+            monthValidIncomeCents = period.totalValidIncome,
+            monthNetExpenseCents = period.netExpense,
+            monthExcludedExpenseCents = period.totalExcludedExpense,
+            monthExcludedCount = period.excludedCount,
+            monthIncomeTransactions = period.validIncomeTransactions,
+            budget = meta.budget,
+            categoryStats = period.categoryStats,
+            sourceStats = period.sourceStats,
+            topCounterparties = period.topCounterparties,
+            monthlySummaries = period.monthlySummaries,
+            selectedMonthDailySummaries = period.dailySummaries,
+            allTransactions = period.allTransactions,
+            exclusionRules = meta.exclusionRules,
+            categoryRules = meta.categoryRules,
+            pendingDuplicates = meta.pendingDuplicates
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = LedgerUiState()
@@ -1170,45 +1230,130 @@ class LedgerViewModel(
     }
 }
 
-private data class DbSnapshot(
+private data class TxMonthlySnapshot(
     val allTransactions: List<TransactionEntity>,
+    val monthlySummaries: Map<String, MonthlySummary>
+)
+
+private data class PeriodComputedSnapshot(
+    val scope: DateScope,
+    val effectiveYearMonth: String,
+    val periodDayCount: Int,
+    val allTransactions: List<TransactionEntity>,
+    val monthlySummaries: Map<String, MonthlySummary>,
+    val periodTransactions: List<TransactionEntity>,
+    val totalValidExpense: Long,
+    val totalValidIncome: Long,
+    val netExpense: Long,
+    val totalExcludedExpense: Long,
+    val excludedCount: Int,
+    val validIncomeTransactions: List<TransactionEntity>,
+    val categoryStats: List<CategoryStat>,
+    val sourceStats: List<Pair<String, Long>>,
+    val topCounterparties: List<CounterpartyStat>,
+    val dailySummaries: List<DailySummary>
+)
+
+private data class MetaSnapshot(
     val exclusionRules: List<ExclusionRuleEntity>,
     val budget: BudgetEntity?,
     val pendingDuplicates: List<PendingDuplicateEntity>,
     val categoryRules: List<CounterpartyCategoryRuleEntity>
 )
 
+private fun formatYearMonthFast(year: Int, month: Int): String {
+    return buildString(7) {
+        append(year)
+        append('-')
+        if (month < 10) append('0')
+        append(month)
+    }
+}
+
+private fun formatDateFast(year: Int, month: Int, day: Int): String {
+    return buildString(10) {
+        append(year)
+        append('-')
+        if (month < 10) append('0')
+        append(month)
+        append('-')
+        if (day < 10) append('0')
+        append(day)
+    }
+}
+
+private fun summarizeMonthsFast(
+    transactions: List<TransactionEntity>,
+    predicate: ((TransactionEntity) -> Boolean)? = null
+): Map<String, MonthlySummary> {
+    if (transactions.isEmpty()) return emptyMap()
+    val zone = ZoneId.systemDefault()
+    // LongArray(4): [0]=expense, [1]=income, [2]=excludedExpense, [3]=txCount
+    val accMap = HashMap<String, LongArray>(16)
+    for (tx in transactions) {
+        if (predicate != null && !predicate(tx)) continue
+        val zdt = Instant.ofEpochMilli(tx.timestamp).atZone(zone)
+        val key = formatYearMonthFast(zdt.year, zdt.monthValue)
+        val acc = accMap.getOrPut(key) { LongArray(4) }
+        acc[3] += 1L
+        when (tx.type) {
+            TransactionType.EXPENSE -> {
+                if (tx.isExcluded) acc[2] += tx.amountCents else acc[0] += tx.amountCents
+            }
+            TransactionType.INCOME -> {
+                if (!tx.isExcluded) acc[1] += tx.amountCents
+            }
+            TransactionType.TRANSFER -> Unit
+        }
+    }
+    return accMap.mapValues { (monthKey, acc) ->
+        MonthlySummary(
+            yearMonth = monthKey,
+            expenseCents = acc[0],
+            incomeCents = acc[1],
+            excludedExpenseCents = acc[2],
+            txCount = acc[3].toInt()
+        )
+    }
+}
+
 fun buildDailySummariesForMonth(
     yearMonth: String,
     allTransactions: List<TransactionEntity>
 ): List<DailySummary> {
     val parts = yearMonth.split("-")
-    val year = parts.getOrNull(0)?.toIntOrNull() ?: Calendar.getInstance().get(Calendar.YEAR)
-    val month = (parts.getOrNull(1)?.toIntOrNull() ?: 1).coerceIn(1, 12)
-    val cal = Calendar.getInstance().apply {
-        set(Calendar.YEAR, year)
-        set(Calendar.MONTH, month - 1)
-        set(Calendar.DAY_OF_MONTH, 1)
-    }
-    val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+    val zone = ZoneId.systemDefault()
+    val nowDate = Instant.now().atZone(zone)
+    val year = parts.getOrNull(0)?.toIntOrNull() ?: nowDate.year
+    val month = (parts.getOrNull(1)?.toIntOrNull() ?: nowDate.monthValue).coerceIn(1, 12)
+    val maxDay = YearMonth.of(year, month).lengthOfMonth()
     val (startMs, endMs) = monthRangeMs(yearMonth)
-    val grouped = allTransactions
-        .filter { it.timestamp in startMs until endMs }
-        .groupBy { timestampToDateString(it.timestamp) }
+
+    val dayExp = LongArray(maxDay + 1)
+    val dayInc = LongArray(maxDay + 1)
+    val dayCnt = IntArray(maxDay + 1)
+    for (tx in allTransactions) {
+        if (tx.timestamp !in startMs until endMs) continue
+        val day = Instant.ofEpochMilli(tx.timestamp).atZone(zone).dayOfMonth
+        if (day in 1..maxDay) {
+            dayCnt[day] += 1
+            if (!tx.isExcluded) {
+                when (tx.type) {
+                    TransactionType.EXPENSE -> dayExp[day] += tx.amountCents
+                    TransactionType.INCOME -> dayInc[day] += tx.amountCents
+                    TransactionType.TRANSFER -> Unit
+                }
+            }
+        }
+    }
 
     return (1..maxDay).map { day ->
-        val dateStr = "%04d-%02d-%02d".format(year, month, day)
-        val dayTx = grouped[dateStr].orEmpty()
-        val exp = dayTx.filter { it.type == TransactionType.EXPENSE && !it.isExcluded }
-            .sumOf { it.amountCents }
-        val inc = dayTx.filter { it.type == TransactionType.INCOME && !it.isExcluded }
-            .sumOf { it.amountCents }
         DailySummary(
-            date = dateStr,
+            date = formatDateFast(year, month, day),
             dayOfMonth = day,
-            expenseCents = exp,
-            incomeCents = inc,
-            txCount = dayTx.size
+            expenseCents = dayExp[day],
+            incomeCents = dayInc[day],
+            txCount = dayCnt[day]
         )
     }
 }
@@ -1310,17 +1455,13 @@ fun localDateStringToUtcMillis(dateStr: String): Long? {
 }
 
 fun timestampToYearMonth(timestampMs: Long): String {
-    val cal = Calendar.getInstance().apply { timeInMillis = timestampMs }
-    return "%04d-%02d".format(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1)
+    val zdt = Instant.ofEpochMilli(timestampMs).atZone(ZoneId.systemDefault())
+    return formatYearMonthFast(zdt.year, zdt.monthValue)
 }
 
 fun timestampToDateString(timestampMs: Long): String {
-    val cal = Calendar.getInstance().apply { timeInMillis = timestampMs }
-    return "%04d-%02d-%02d".format(
-        cal.get(Calendar.YEAR),
-        cal.get(Calendar.MONTH) + 1,
-        cal.get(Calendar.DAY_OF_MONTH)
-    )
+    val zdt = Instant.ofEpochMilli(timestampMs).atZone(ZoneId.systemDefault())
+    return formatDateFast(zdt.year, zdt.monthValue, zdt.dayOfMonth)
 }
 
 fun shiftYearMonth(yearMonth: String, deltaMonths: Int): String {
@@ -1618,25 +1759,11 @@ fun summarizeMonthsWithFilter(
     transactions: List<TransactionEntity>,
     filter: MultiMonthFilterState
 ): Map<String, MonthlySummary> {
-    return transactions
-        .asSequence()
-        .filter { matchesMultiMonthFilter(it, filter) }
-        .groupBy { timestampToYearMonth(it.timestamp) }
-        .mapValues { (monthKey, list) ->
-            val exp = list.filter { it.type == TransactionType.EXPENSE && !it.isExcluded }
-                .sumOf { it.amountCents }
-            val inc = list.filter { it.type == TransactionType.INCOME && !it.isExcluded }
-                .sumOf { it.amountCents }
-            val exc = list.filter { it.type == TransactionType.EXPENSE && it.isExcluded }
-                .sumOf { it.amountCents }
-            MonthlySummary(
-                yearMonth = monthKey,
-                expenseCents = exp,
-                incomeCents = inc,
-                excludedExpenseCents = exc,
-                txCount = list.size
-            )
-        }
+    return if (!filter.isActive) {
+        summarizeMonthsFast(transactions)
+    } else {
+        summarizeMonthsFast(transactions) { matchesMultiMonthFilter(it, filter) }
+    }
 }
 
 private fun resolveDateScopeBounds(scope: DateScope): Triple<Long, Long, Int> {

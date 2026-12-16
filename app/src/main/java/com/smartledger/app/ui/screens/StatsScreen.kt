@@ -58,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -102,6 +103,8 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 private enum class StatsMode(val label: String) {
@@ -156,11 +159,18 @@ fun StatsScreen(
         mutableStateOf(buildRecentMonths(safeAnchorMonth, 3).toSet())
     }
 
-    val filteredMultiMonthSummaries = remember(state.allTransactions, state.monthlySummaries, multiMonthFilter) {
-        if (!multiMonthFilter.isActive) {
+    val filteredMultiMonthSummaries by produceState(
+        initialValue = state.monthlySummaries,
+        key1 = state.allTransactions,
+        key2 = state.monthlySummaries,
+        key3 = multiMonthFilter
+    ) {
+        value = if (!multiMonthFilter.isActive) {
             state.monthlySummaries
         } else {
-            summarizeMonthsWithFilter(state.allTransactions, multiMonthFilter)
+            withContext(Dispatchers.Default) {
+                summarizeMonthsWithFilter(state.allTransactions, multiMonthFilter)
+            }
         }
     }
 
@@ -988,15 +998,29 @@ private fun MultiMonthSummarySection(
     onJumpToMonth: (String) -> Unit
 ) {
     val maxYearMonth = remember { currentYearMonth() }
-    val orderedSelected = selectedMonths.filter { it <= maxYearMonth }.sortedDescending()
+    val orderedSelected = remember(selectedMonths, maxYearMonth) {
+        selectedMonths.filter { it <= maxYearMonth }.sortedDescending()
+    }
     val monthCount = orderedSelected.size
 
-    val totalExpenseCents = orderedSelected.sumOf { filteredMonthlySummaries[it]?.expenseCents ?: 0L }
-    val totalIncomeCents = orderedSelected.sumOf { filteredMonthlySummaries[it]?.incomeCents ?: 0L }
+    val totals = remember(orderedSelected, filteredMonthlySummaries) {
+        var exp = 0L
+        var inc = 0L
+        var maxExp = 0L
+        for (ym in orderedSelected) {
+            val s = filteredMonthlySummaries[ym] ?: continue
+            exp += s.expenseCents
+            inc += s.incomeCents
+            if (s.expenseCents > maxExp) maxExp = s.expenseCents
+        }
+        Triple(exp, inc, maxExp)
+    }
+    val totalExpenseCents = totals.first
+    val totalIncomeCents = totals.second
     val totalNetExpenseCents = totalExpenseCents - totalIncomeCents
     val avgExpenseCents = if (monthCount > 0) totalExpenseCents / monthCount else 0L
     val avgNetExpenseCents = if (monthCount > 0) totalNetExpenseCents / monthCount else 0L
-    val maxMonthExpense = orderedSelected.maxOfOrNull { filteredMonthlySummaries[it]?.expenseCents ?: 0L } ?: 0L
+    val maxMonthExpense = totals.third
 
     val filterBrief = remember(multiMonthFilter) { buildMultiMonthFilterBrief(multiMonthFilter) }
 

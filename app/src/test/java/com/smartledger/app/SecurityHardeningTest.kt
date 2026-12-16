@@ -237,6 +237,16 @@ class SecurityHardeningTest {
         val tampered = enc1.dropLast(2) + if (enc1.endsWith("AA")) "BB" else "AA"
         val err = runCatching { SensitiveFieldCipher.decryptWithKey(tampered, key) }.exceptionOrNull()
         assertNotNull(err)
+
+        // 高性能信封密文 ENC:v2: 格式往返与篡改检出
+        val env1 = SensitiveFieldCipher.encryptWithKey(plain, key, SensitiveFieldCipher.ENVELOPE_PREFIX)
+        val env2 = SensitiveFieldCipher.encryptWithKey(plain, key, SensitiveFieldCipher.ENVELOPE_PREFIX)
+        assertTrue(SensitiveFieldCipher.isEncrypted(env1))
+        assertTrue(env1.startsWith(SensitiveFieldCipher.ENVELOPE_PREFIX))
+        assertNotEquals(env1, env2)
+        assertEquals(plain, SensitiveFieldCipher.decryptWithKey(env1, key, SensitiveFieldCipher.ENVELOPE_PREFIX))
+        val tamperedEnv = env1.dropLast(2) + if (env1.endsWith("AA")) "BB" else "AA"
+        assertNotNull(runCatching { SensitiveFieldCipher.decryptWithKey(tamperedEnv, key, SensitiveFieldCipher.ENVELOPE_PREFIX) }.exceptionOrNull())
     }
 
     @Test

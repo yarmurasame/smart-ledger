@@ -54,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -72,6 +73,7 @@ import com.smartledger.app.data.model.ExclusionRuleEntity
 import com.smartledger.app.domain.currency.CurrencyCode
 import com.smartledger.app.domain.currency.ExchangeRateManager
 import com.smartledger.app.domain.parser.AmountParser
+import com.smartledger.app.security.SecurityAuditReport
 import com.smartledger.app.security.SecurityAuditor
 import com.smartledger.app.security.SecurityCheckLevel
 import com.smartledger.app.security.SecuritySettingsSnapshot
@@ -88,6 +90,8 @@ import com.smartledger.app.ui.dateDaysAgoString
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private enum class SmsScanPreset(val label: String, val days: Int?) {
     DAYS_30("近30天", 30),
@@ -1035,19 +1039,24 @@ fun RulesAndSettingsScreen(
             }
 
             AppSection.MORE_PRIVACY_SECURITY -> {
-                val auditReport = remember(
+                val auditReport by produceState<SecurityAuditReport?>(
+                    initialValue = null,
                     securityState,
                     updateState.updateSource,
                     captureAllApps,
                     traceAccessibilityNodes,
                     auditRefreshNonce
                 ) {
-                    SecurityAuditor.runAudit(context, securityState, updateState.updateSource)
+                    value = withContext(Dispatchers.IO) {
+                        SecurityAuditor.runAudit(context, securityState, updateState.updateSource)
+                    }
                 }
                 val secSummary = buildString {
-                    append("安全分 ${auditReport.score}/100")
-                    if (auditReport.riskCount > 0) append(" · ${auditReport.riskCount} 项风险")
-                    append(" · ")
+                    if (auditReport != null) {
+                        append("安全分 ${auditReport!!.score}/100")
+                        if (auditReport!!.riskCount > 0) append(" · ${auditReport!!.riskCount} 项风险")
+                        append(" · ")
+                    }
                     append(if (securityState.appLockEnabled) "隐私锁已开" else "隐私锁未开")
                 }
                 CollapsibleMoreCard(
@@ -1057,7 +1066,8 @@ fun RulesAndSettingsScreen(
                     onToggle = { toggleSectionExpanded(section) }
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        // 1. 实时本地安全体检看板
+                        // 1. 实时本地安全体检看板（后台 IO 线程异步计算，不阻塞滑动）
+                        val report = auditReport
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
@@ -1076,21 +1086,26 @@ fun RulesAndSettingsScreen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "本地安全体检：${auditReport.score} / 100 分",
+                                            text = if (report != null) {
+                                                "本地安全体检：${report.score} / 100 分"
+                                            } else {
+                                                "本地安全体检：检测中..."
+                                            },
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.Bold
                                         )
                                         Text(
                                             text = when {
-                                                auditReport.riskCount > 0 ->
-                                                    "发现 ${auditReport.riskCount} 项高风险、${auditReport.warnCount} 项建议，点击展开查看"
-                                                auditReport.warnCount > 0 ->
-                                                    "无高风险项 · ${auditReport.warnCount} 项可进一步加固，点击展开查看"
+                                                report == null -> "正在后台核查设备环境与安全项"
+                                                report.riskCount > 0 ->
+                                                    "发现 ${report.riskCount} 项高风险、${report.warnCount} 项建议，点击展开查看"
+                                                report.warnCount > 0 ->
+                                                    "无高风险项 · ${report.warnCount} 项可进一步加固，点击展开查看"
                                                 else ->
                                                     "全部 7 项本地环境与防护指标已达标"
                                             },
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (auditReport.riskCount > 0) {
+                                            color = if (report != null && report.riskCount > 0) {
                                                 MaterialTheme.colorScheme.error
                                             } else {
                                                 MaterialTheme.colorScheme.onSurfaceVariant
@@ -1110,9 +1125,9 @@ fun RulesAndSettingsScreen(
                                         )
                                     }
                                 }
-                                AnimatedVisibility(visible = showAuditDetails) {
+                                AnimatedVisibility(visible = showAuditDetails && report != null) {
                                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        auditReport.items.forEach { item ->
+                                        report?.items.orEmpty().forEach { item ->
                                             val tagColor = when (item.level) {
                                                 SecurityCheckLevel.PASS -> Color(0xFF4CAF50)
                                                 SecurityCheckLevel.WARN -> Color(0xFFFFA000)

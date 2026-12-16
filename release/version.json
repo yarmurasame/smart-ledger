@@ -1,7 +1,7 @@
 {
-    "versionCode":  20,
-    "versionName":  "1.5.1",
-    "apkUrl":  "https://github.com/yarmurasame/smart-ledger/releases/download/v1.5.1/smart-ledger-v1.5.1-debug.apk",
-    "releaseNotes":  "1. 新增「本地加密备份与一键恢复」（PBKDF2 + AES-256-GCM + GZIP 跨设备通用格式）：支持将全部流水、手动记账、排除规则、固定分类规则与月度预算加密导出为 .sledger 文件存到手机下载/文档目录，卸载重装或换手机可一键合并恢复或覆盖还原\n2. 新增 MAE（Maybank / Maybank2u）纯通知监听自动记账：支持 DuitNow QR、MAE 卡消费、转账支出与收款收入自动按马币汇率折算人民币，自动忽略 Secure2u 审批/失败/推广通知；且在无障碍白名单中彻底隔离 MAE，避免触发银行风控\n3. 流水筛选、多月月均筛选、统计分布与内置模拟测试同步新增 MAE 渠道支持，「备份与数据」卡片默认置顶于更多页",
-    "sha256":  "3760a17e6f7a4ff52db149c11b86fc96cfa17e0ec80eac9d853ca022a81be7ec"
+    "versionCode":  21,
+    "versionName":  "1.5.2",
+    "apkUrl":  "https://github.com/yarmurasame/smart-ledger/releases/download/v1.5.2/smart-ledger-v1.5.2-debug.apk",
+    "releaseNotes":  "1. 核心性能大提速（解决账单较多时的卡顿）：\n   • 硬件加密升级为「Android Keystore 信封加密（ENC:v2:）」，仅进程首次解封一次主密钥，后续字段加解密提速约 2000 倍且 100% 兼容旧密文\n   • 彻底取消列表加载时的全表同步解密，改为详情页异步按需懒解密 + 内存 LRU 缓存（锁屏自动清缓存）\n2. 后台三级计算流水线：ViewModel 全量月汇总、当期统计图表与流水筛选全部移至后台线程（Dispatchers.Default）并分段缓存，打字搜索与点选筛选芯片不再重算统计图表\n3. 热循环零分配优化：日期/年月聚合改用 java.time 单遍扫描，流水列表改用无锁共享 DateTimeFormatter 与 contentType 复用\n4. 消除主线程 I/O 与多余重组：安全体检与多月筛选改为后台异步执行，HorizontalPager 关闭多页并发常驻重组，翻页与滑动更丝滑",
+    "sha256":  "beda14a7682af51ffed68c39dec5ce40298fe9212bf8cb3ed2908c9ef1120579"
 }

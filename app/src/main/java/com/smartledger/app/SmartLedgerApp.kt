@@ -23,6 +23,7 @@ class SmartLedgerApp : Application() {
     override fun onCreate() {
         super.onCreate()
         val sec = SecurityPreferences.init(this)
+        SensitiveFieldCipher.init(this)
         NotificationDebugStore.setSanitizationEnabled(sec.debugSanitizationEnabled)
         AppUpdateManager.cleanupOldUpdateFiles(this)
         ExchangeRateManager.init(this)

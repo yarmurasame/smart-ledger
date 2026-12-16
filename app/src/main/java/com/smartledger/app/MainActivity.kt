@@ -87,6 +87,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.smartledger.app.security.AppLockAuthenticator
 import com.smartledger.app.security.EncryptedBackupManager
 import com.smartledger.app.security.SecurityPreferences
+import com.smartledger.app.security.SensitiveFieldCipher
 import com.smartledger.app.service.NotificationDebugStore
 import com.smartledger.app.service.PaymentAccessibilityService
 import com.smartledger.app.ui.LedgerViewModel
@@ -231,9 +232,10 @@ private fun SmartLedgerRoot(
         onScreenPrivacyChanged(securityState.screenPrivacyEnabled)
     }
 
-    // 锁定页面出现时自动弹出一次系统指纹/锁屏认证
+    // 锁定页面出现时清空内存解密缓存并弹出一次系统指纹/锁屏认证
     LaunchedEffect(isAppLocked) {
         if (isAppLocked) {
+            SensitiveFieldCipher.clearMemoryCache()
             triggerAuth(
                 title = "解锁星记账",
                 subtitle = "请验证指纹、人脸或设备锁屏密码查看账单"
@@ -386,7 +388,7 @@ private fun SmartLedgerRoot(
     ) { innerPadding ->
         HorizontalPager(
             state = pagerState,
-            beyondViewportPageCount = 1,
+            beyondViewportPageCount = 0,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)

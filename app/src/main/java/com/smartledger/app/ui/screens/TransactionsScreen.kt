@@ -64,6 +64,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -86,6 +87,7 @@ import com.smartledger.app.domain.currency.ExchangeRateManager
 import com.smartledger.app.domain.currency.ExchangeRatesSnapshot
 import com.smartledger.app.domain.parser.AmountParser
 import com.smartledger.app.domain.parser.ExclusionMatcher
+import com.smartledger.app.security.SensitiveFieldCipher
 import com.smartledger.app.ui.DateScopeMode
 import com.smartledger.app.ui.LedgerUiState
 import com.smartledger.app.ui.MonthlySummary
@@ -109,10 +111,17 @@ import com.smartledger.app.ui.shiftYearMonth
 import com.smartledger.app.ui.timestampToDateString
 import com.smartledger.app.ui.timestampToYearMonth
 import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
+
+private val TX_ROW_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.CHINA)
 
 @Composable
 fun TransactionsScreen(
@@ -611,7 +620,11 @@ fun TransactionsScreen(
                     }
                 }
             } else {
-                items(state.filteredTransactions, key = { it.id }) { tx ->
+                items(
+                    items = state.filteredTransactions,
+                    key = { it.id },
+                    contentType = { "tx_row" }
+                ) { tx ->
                     val checked = tx.id in effectiveSelectedIds
                     TransactionRowCard(
                         tx = tx,
@@ -1076,7 +1089,9 @@ private fun TransactionRowCard(
     onClick: () -> Unit,
     onQuickDelete: () -> Unit = {}
 ) {
-    val timeFmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.CHINA) }
+    val formattedTime = remember(tx.timestamp) {
+        TX_ROW_TIME_FORMATTER.format(Instant.ofEpochMilli(tx.timestamp).atZone(ZoneId.systemDefault()))
+    }
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -1144,7 +1159,7 @@ private fun TransactionRowCard(
                 }
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "${tx.category.displayName} · ${tx.source.displayName} · ${timeFmt.format(Date(tx.timestamp))}",
+                    text = "${tx.category.displayName} · ${tx.source.displayName} · $formattedTime",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -1367,6 +1382,19 @@ private fun TransactionDetailDialog(
     var rememberCategoryRule by remember(tx.counterparty) { mutableStateOf(true) }
     var showEditTimeDialog by remember(tx.id) { mutableStateOf(false) }
     var showEditCounterpartyDialog by remember(tx.id) { mutableStateOf(false) }
+    val displayRawText by produceState(
+        initialValue = if (SensitiveFieldCipher.isEncrypted(tx.rawText)) "" else tx.rawText,
+        key1 = tx.id,
+        key2 = tx.rawText
+    ) {
+        value = if (tx.rawText.isBlank()) {
+            ""
+        } else if (!SensitiveFieldCipher.isEncrypted(tx.rawText)) {
+            tx.rawText
+        } else {
+            withContext(Dispatchers.IO) { SensitiveFieldCipher.decrypt(tx.rawText) }
+        }
+    }
     val matchedRule = remember(tx, exclusionRules) {
         ExclusionMatcher.findMatchingRule(
             counterparty = tx.counterparty,
@@ -1443,9 +1471,9 @@ private fun TransactionDetailDialog(
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
-                if (tx.rawText.isNotBlank()) {
+                if (displayRawText.isNotBlank()) {
                     Text(
-                        text = "原始记录：${tx.rawText}",
+                        text = "原始记录：$displayRawText",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

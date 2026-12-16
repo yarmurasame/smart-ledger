@@ -25,7 +25,9 @@ import com.smartledger.app.security.BackupRestoreSummary
 import com.smartledger.app.security.EncryptedBackupManager
 import com.smartledger.app.security.LedgerBackupPayload
 import com.smartledger.app.security.PrivacySanitizer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import java.io.InputStream
 import java.io.OutputStream
@@ -80,13 +82,11 @@ class LedgerRepository(
     private val protectRawText: (String) -> String = { it },
     private val revealRawText: (String) -> String = { it }
 ) {
-    fun observeAllTransactions(): Flow<List<TransactionEntity>> =
-        transactionDao.observeAll().map { list ->
-            list.map { tx ->
-                val revealed = revealRawText(tx.rawText)
-                if (revealed == tx.rawText) tx else tx.copy(rawText = revealed)
-            }
-        }
+    /**
+     * 列表与统计流直接透传数据库记录，不做全表 rawText 同步解密（避免大数据量阻塞 UI）。
+     * 单条详情页按需调用 revealStoredRawText() 异步解密并命中 LRU 缓存。
+     */
+    fun observeAllTransactions(): Flow<List<TransactionEntity>> = transactionDao.observeAll()
 
     fun observeExclusionRules(): Flow<List<ExclusionRuleEntity>> = exclusionRuleDao.observeAll()
 
@@ -98,7 +98,9 @@ class LedgerRepository(
                 val revealed = revealRawText(item.rawText)
                 if (revealed == item.rawText) item else item.copy(rawText = revealed)
             }
-        }
+        }.flowOn(Dispatchers.IO)
+
+    fun revealStoredRawText(storedRawText: String): String = revealRawText(storedRawText)
 
     fun observeCategoryRules(): Flow<List<CounterpartyCategoryRuleEntity>> = categoryRuleDao.observeAll()
 
@@ -599,11 +601,11 @@ class LedgerRepository(
     }
 
     suspend fun updateTransactionCategory(entity: TransactionEntity, category: ExpenseCategory) {
-        transactionDao.update(entity.copy(category = category, rawText = prepareRawTextForStorage(entity.rawText)))
+        transactionDao.update(entity.copy(category = category))
     }
 
     suspend fun updateTransactionTimestamp(entity: TransactionEntity, newTimestamp: Long) {
-        transactionDao.update(entity.copy(timestamp = newTimestamp, rawText = prepareRawTextForStorage(entity.rawText)))
+        transactionDao.update(entity.copy(timestamp = newTimestamp))
     }
 
     suspend fun updateTransactionCounterparty(entity: TransactionEntity, newCounterparty: String) {
@@ -614,8 +616,7 @@ class LedgerRepository(
         transactionDao.update(
             entity.copy(
                 counterparty = cleaned,
-                category = nextCategory,
-                rawText = prepareRawTextForStorage(entity.rawText)
+                category = nextCategory
             )
         )
     }
