@@ -150,6 +150,7 @@ class BudgetNotifier(private val context: Context) {
                 TransactionSource.WECHAT_NOTIFICATION, TransactionSource.WECHAT_BILL_IMPORT -> "微信"
                 TransactionSource.ALIPAY_NOTIFICATION, TransactionSource.ALIPAY_BILL_IMPORT -> "支付宝"
                 TransactionSource.TNG_NOTIFICATION -> "TNG"
+                TransactionSource.MAE_NOTIFICATION -> "MAE"
                 TransactionSource.BOC_NOTIFICATION -> "中行"
                 TransactionSource.CREDIT_CARD_SMS -> "农行短信"
                 TransactionSource.MANUAL -> "手动"

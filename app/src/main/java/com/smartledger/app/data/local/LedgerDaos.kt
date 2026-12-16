@@ -134,6 +134,9 @@ interface ExclusionRuleDao {
     @Query("SELECT * FROM exclusion_rules ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<ExclusionRuleEntity>>
 
+    @Query("SELECT * FROM exclusion_rules ORDER BY createdAt DESC")
+    suspend fun getAllOnce(): List<ExclusionRuleEntity>
+
     @Query("SELECT * FROM exclusion_rules WHERE enabled = 1")
     suspend fun getEnabledRules(): List<ExclusionRuleEntity>
 
@@ -145,6 +148,9 @@ interface ExclusionRuleDao {
 
     @Delete
     suspend fun delete(rule: ExclusionRuleEntity)
+
+    @Query("DELETE FROM exclusion_rules")
+    suspend fun deleteAll(): Int
 }
 
 @Dao
@@ -155,8 +161,14 @@ interface BudgetDao {
     @Query("SELECT * FROM budgets WHERE yearMonth = :yearMonth LIMIT 1")
     suspend fun getBudget(yearMonth: String): BudgetEntity?
 
+    @Query("SELECT * FROM budgets ORDER BY yearMonth DESC")
+    suspend fun getAllOnce(): List<BudgetEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(budget: BudgetEntity)
+
+    @Query("DELETE FROM budgets")
+    suspend fun deleteAll(): Int
 }
 
 @Dao
@@ -211,4 +223,7 @@ interface CounterpartyCategoryRuleDao {
 
     @Query("DELETE FROM counterparty_category_rules WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM counterparty_category_rules")
+    suspend fun deleteAll(): Int
 }

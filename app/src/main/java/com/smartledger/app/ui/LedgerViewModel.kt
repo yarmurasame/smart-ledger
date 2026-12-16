@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.smartledger.app.BuildConfig
 import com.smartledger.app.data.model.BudgetEntity
 import com.smartledger.app.data.model.CounterpartyCategoryRuleEntity
 import com.smartledger.app.data.model.ExclusionAction
@@ -26,6 +27,8 @@ import com.smartledger.app.domain.parser.CreditCardSmsParser
 import com.smartledger.app.domain.parser.NotificationParser
 import com.smartledger.app.domain.parser.UnsafeBillFileException
 import com.smartledger.app.domain.parser.UnsupportedLegacyXlsException
+import com.smartledger.app.security.BackupPasswordException
+import com.smartledger.app.security.InvalidBackupFileException
 import com.smartledger.app.security.PrivacySanitizer
 import com.smartledger.app.service.SmsHistoryScanner
 import com.smartledger.app.update.AppUpdateManager
@@ -57,6 +60,7 @@ enum class SourceFilter(val label: String) {
     WECHAT("微信"),
     ALIPAY("支付宝"),
     TNG("TNG"),
+    MAE("MAE"),
     BOC("中国银行"),
     CREDIT_CARD("农行信用卡"),
     MANUAL("手动")
@@ -690,6 +694,56 @@ class LedgerViewModel(
         }
     }
 
+    fun exportEncryptedBackup(context: Context, uri: Uri, password: String) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        repository.exportEncryptedBackup(out, password, BuildConfig.VERSION_NAME)
+                    } ?: error("无法写入所选备份路径")
+                }
+            }
+            result.onSuccess { payload ->
+                _toastMessages.tryEmit(
+                    "加密备份成功：流水 ${payload.transactions.size} 笔、排除规则 ${payload.exclusionRules.size} 条、固定分类 ${payload.categoryRules.size} 条、预算 ${payload.budgets.size} 条"
+                )
+            }.onFailure { err ->
+                _toastMessages.tryEmit("导出加密备份失败：${err.message ?: "请检查存储空间或密码"}")
+            }
+        }
+    }
+
+    fun restoreEncryptedBackup(
+        context: Context,
+        uri: Uri,
+        password: String,
+        replaceExisting: Boolean
+    ) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        repository.restoreEncryptedBackup(input, password, replaceExisting)
+                    } ?: error("无法读取所选备份文件")
+                }
+            }
+            result.onSuccess { s ->
+                val modeTag = if (s.replaceMode) "覆盖还原" else "合并恢复"
+                val skipPart = if (s.skippedDuplicateTransactions > 0) "（跳过重复 ${s.skippedDuplicateTransactions} 笔）" else ""
+                _toastMessages.tryEmit(
+                    "${modeTag}完成：恢复流水 ${s.restoredTransactions} 笔$skipPart、排除规则 ${s.restoredExclusionRules} 条、分类规则 ${s.restoredCategoryRules} 条、预算 ${s.restoredBudgets} 条"
+                )
+            }.onFailure { err ->
+                val msg = when (err) {
+                    is BackupPasswordException -> err.message ?: "备份密码错误"
+                    is InvalidBackupFileException -> err.message ?: "备份文件格式无效"
+                    else -> "恢复备份失败：${err.message ?: "请检查文件与密码"}"
+                }
+                _toastMessages.tryEmit(msg)
+            }
+        }
+    }
+
     fun addExclusionRule(
         pattern: String,
         matchType: ExclusionMatchType,
@@ -1047,6 +1101,12 @@ class LedgerViewModel(
                     content = "You have paid RM 15.80 to Zus Coffee via DuitNow QR.",
                     timestampMs = now
                 )
+                "mae" -> NotificationParser.parse(
+                    packageName = NotificationParser.MAE_PACKAGE,
+                    title = "MAE DuitNow QR Payment",
+                    content = "You have paid RM 18.50 to 99 SPEEDMART via DuitNow QR.",
+                    timestampMs = now
+                )
                 "boc" -> NotificationParser.parse(
                     packageName = NotificationParser.BOC_PACKAGE,
                     title = "中国银行动账提醒",
@@ -1096,6 +1156,7 @@ class LedgerViewModel(
         TransactionSource.WECHAT_NOTIFICATION, TransactionSource.WECHAT_BILL_IMPORT -> "微信"
         TransactionSource.ALIPAY_NOTIFICATION, TransactionSource.ALIPAY_BILL_IMPORT -> "支付宝"
         TransactionSource.TNG_NOTIFICATION -> "TNG eWallet"
+        TransactionSource.MAE_NOTIFICATION -> "MAE (Maybank)"
         TransactionSource.BOC_NOTIFICATION -> "中国银行"
         TransactionSource.CREDIT_CARD_SMS -> "农行信用卡"
         TransactionSource.MANUAL -> "手动记账"
@@ -1486,6 +1547,7 @@ fun matchesSourceFilter(source: TransactionSource, filter: SourceFilter): Boolea
         SourceFilter.WECHAT -> source == TransactionSource.WECHAT_NOTIFICATION || source == TransactionSource.WECHAT_BILL_IMPORT
         SourceFilter.ALIPAY -> source == TransactionSource.ALIPAY_NOTIFICATION || source == TransactionSource.ALIPAY_BILL_IMPORT
         SourceFilter.TNG -> source == TransactionSource.TNG_NOTIFICATION
+        SourceFilter.MAE -> source == TransactionSource.MAE_NOTIFICATION
         SourceFilter.BOC -> source == TransactionSource.BOC_NOTIFICATION
         SourceFilter.CREDIT_CARD -> source == TransactionSource.CREDIT_CARD_SMS
         SourceFilter.MANUAL -> source == TransactionSource.MANUAL

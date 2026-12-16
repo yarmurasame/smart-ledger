@@ -1,7 +1,7 @@
 {
-    "versionCode":  19,
-    "versionName":  "1.5.0",
-    "apkUrl":  "https://github.com/yarmurasame/smart-ledger/releases/download/v1.5.0/smart-ledger-v1.5.0-debug.apk",
-    "releaseNotes":  "1. 硬件级字段加密与原文最小化：基于 Android Keystore AES-256-GCM 对落盘原始短信/通知文本自动脱敏并硬件加密（向后兼容旧记录），新增「极简存储（不留原文）」开关及「一键加密/清空历史原文」工具\n2. 界面防劫持与高危操作二次验证：全局启用防悬浮窗点击劫持（Tapjacking）；开启应用隐私锁后，清空全部账单、关闭日志脱敏、修改自定义更新源、清空历史原文均需二次指纹/锁屏验证\n3. 自动更新强校验升级：强制校验 64 位 SHA-256 完整性摘要，GitHub 源逐跳锁定官方下载域名白名单，拦截伪造/篡改跳转\n4. 隐私细节全面加固：剪贴板复制日志打敏感隐藏标记并 60 秒自动清空；排障采集开关 10 分钟自动复原；增强验证码/空格卡号脱敏与整数/IPv4-mapped IPv6 防 SSRF；新增 7 项本地实时安全体检看板",
-    "sha256":  "d534d29b2faeffd34b06336befa715cad60370fc8e3c21214afb7fd3936a7383"
+    "versionCode":  20,
+    "versionName":  "1.5.1",
+    "apkUrl":  "https://github.com/yarmurasame/smart-ledger/releases/download/v1.5.1/smart-ledger-v1.5.1-debug.apk",
+    "releaseNotes":  "1. 新增「本地加密备份与一键恢复」（PBKDF2 + AES-256-GCM + GZIP 跨设备通用格式）：支持将全部流水、手动记账、排除规则、固定分类规则与月度预算加密导出为 .sledger 文件存到手机下载/文档目录，卸载重装或换手机可一键合并恢复或覆盖还原\n2. 新增 MAE（Maybank / Maybank2u）纯通知监听自动记账：支持 DuitNow QR、MAE 卡消费、转账支出与收款收入自动按马币汇率折算人民币，自动忽略 Secure2u 审批/失败/推广通知；且在无障碍白名单中彻底隔离 MAE，避免触发银行风控\n3. 流水筛选、多月月均筛选、统计分布与内置模拟测试同步新增 MAE 渠道支持，「备份与数据」卡片默认置顶于更多页",
+    "sha256":  "3760a17e6f7a4ff52db149c11b86fc96cfa17e0ec80eac9d853ca022a81be7ec"
 }

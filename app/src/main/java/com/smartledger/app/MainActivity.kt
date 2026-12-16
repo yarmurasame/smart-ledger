@@ -23,6 +23,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -45,6 +46,7 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -83,6 +85,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.smartledger.app.security.AppLockAuthenticator
+import com.smartledger.app.security.EncryptedBackupManager
 import com.smartledger.app.security.SecurityPreferences
 import com.smartledger.app.service.NotificationDebugStore
 import com.smartledger.app.service.PaymentAccessibilityService
@@ -96,6 +99,9 @@ import com.smartledger.app.ui.screens.TransactionsScreen
 import com.smartledger.app.ui.theme.SmartLedgerTheme
 import com.smartledger.app.update.AppUpdateManager
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private val viewModel: LedgerViewModel by viewModels {
@@ -302,6 +308,27 @@ private fun SmartLedgerRoot(
         if (uri != null) {
             val fileName = resolveFileName(context, uri) ?: "bill.csv"
             viewModel.importBillUri(context, uri, fileName)
+        }
+    }
+
+    var pendingExportBackupUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingRestoreBackupUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingRestoreBackupName by remember { mutableStateOf("") }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri: Uri? ->
+        if (uri != null) {
+            pendingExportBackupUri = uri
+        }
+    }
+
+    val restoreBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            pendingRestoreBackupUri = uri
+            pendingRestoreBackupName = resolveFileName(context, uri) ?: "backup.sledger"
         }
     }
 
@@ -600,6 +627,13 @@ private fun SmartLedgerRoot(
                     onDeleteExclusionRule = viewModel::deleteExclusionRule,
                     onDeleteCategoryRule = viewModel::deleteCategoryRule,
                     onSimulateCapture = viewModel::simulateSampleCapture,
+                    onExportEncryptedBackup = {
+                        val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+                        exportBackupLauncher.launch("smart-ledger-backup-$stamp.sledger")
+                    },
+                    onImportEncryptedBackup = {
+                        restoreBackupLauncher.launch(arrayOf("*/*"))
+                    },
                     onDeleteAllTransactions = {
                         runSensitiveAction(
                             title = "确认清空全部账单",
@@ -641,6 +675,183 @@ private fun SmartLedgerRoot(
                 SectionPreferences.saveState(context, updated)
                 sectionPrefsDialogGroup = null
                 Toast.makeText(context, "已保存板块显示偏好", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+
+    // 导出加密备份密码设置弹窗
+    val exportUri = pendingExportBackupUri
+    if (exportUri != null) {
+        var pwd1 by remember(exportUri) { mutableStateOf("") }
+        var pwd2 by remember(exportUri) { mutableStateOf("") }
+        var showPwd by remember(exportUri) { mutableStateOf(false) }
+        var errMsg by remember(exportUri) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { pendingExportBackupUri = null },
+            title = { Text("设置加密备份密码") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "备份文件将使用 AES-256-GCM + PBKDF2 独立加密，请牢记该密码（卸载重装或换机恢复时必须输入）。",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = pwd1,
+                        onValueChange = {
+                            pwd1 = it
+                            errMsg = ""
+                        },
+                        label = { Text("备份密码（至少 ${EncryptedBackupManager.MIN_PASSWORD_LENGTH} 位）") },
+                        singleLine = true,
+                        visualTransformation = if (showPwd) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailingIcon = {
+                            IconButton(onClick = { showPwd = !showPwd }) {
+                                Icon(
+                                    imageVector = if (showPwd) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (showPwd) "隐藏密码" else "显示密码"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = pwd2,
+                        onValueChange = {
+                            pwd2 = it
+                            errMsg = ""
+                        },
+                        label = { Text("再次确认密码") },
+                        singleLine = true,
+                        visualTransformation = if (showPwd) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (errMsg.isNotBlank()) {
+                        Text(
+                            text = errMsg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val cleaned = pwd1.trim()
+                        when {
+                            cleaned.length < EncryptedBackupManager.MIN_PASSWORD_LENGTH ->
+                                errMsg = "密码长度至少需要 ${EncryptedBackupManager.MIN_PASSWORD_LENGTH} 位"
+                            cleaned != pwd2.trim() ->
+                                errMsg = "两次输入的密码不一致，请核对"
+                            else -> {
+                                pendingExportBackupUri = null
+                                viewModel.exportEncryptedBackup(context, exportUri, cleaned)
+                            }
+                        }
+                    }
+                ) { Text("开始加密导出") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingExportBackupUri = null }) { Text("取消") }
+            }
+        )
+    }
+
+    // 从加密备份一键恢复弹窗
+    val restoreUri = pendingRestoreBackupUri
+    if (restoreUri != null) {
+        var restorePwd by remember(restoreUri) { mutableStateOf("") }
+        var showPwd by remember(restoreUri) { mutableStateOf(false) }
+        var replaceExisting by remember(restoreUri) { mutableStateOf(false) }
+        var errMsg by remember(restoreUri) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { pendingRestoreBackupUri = null },
+            title = { Text("从加密备份一键恢复") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "文件：$pendingRestoreBackupName",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    OutlinedTextField(
+                        value = restorePwd,
+                        onValueChange = {
+                            restorePwd = it
+                            errMsg = ""
+                        },
+                        label = { Text("输入备份密码") },
+                        singleLine = true,
+                        visualTransformation = if (showPwd) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailingIcon = {
+                            IconButton(onClick = { showPwd = !showPwd }) {
+                                Icon(
+                                    imageVector = if (showPwd) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (showPwd) "隐藏密码" else "显示密码"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !replaceExisting,
+                            onClick = { replaceExisting = false },
+                            label = { Text("合并恢复（推荐）") }
+                        )
+                        FilterChip(
+                            selected = replaceExisting,
+                            onClick = { replaceExisting = true },
+                            label = { Text("清空并覆盖还原") }
+                        )
+                    }
+                    Text(
+                        text = if (replaceExisting) {
+                            "覆盖模式：将先清空本地现有账单和规则，再按备份文件完全还原。"
+                        } else {
+                            "合并模式：保留本地已有账单，按防重键自动跳过重复流水并合并规则与预算。"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (replaceExisting) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (errMsg.isNotBlank()) {
+                        Text(
+                            text = errMsg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val cleaned = restorePwd.trim()
+                        if (cleaned.isEmpty()) {
+                            errMsg = "请输入备份密码"
+                        } else {
+                            val targetUri = restoreUri
+                            val isReplace = replaceExisting
+                            pendingRestoreBackupUri = null
+                            if (isReplace) {
+                                runSensitiveAction(
+                                    title = "覆盖还原本地账本",
+                                    subtitle = "该操作将先清空当前数据再从备份还原，请验证身份"
+                                ) {
+                                    viewModel.restoreEncryptedBackup(context, targetUri, cleaned, true)
+                                }
+                            } else {
+                                viewModel.restoreEncryptedBackup(context, targetUri, cleaned, false)
+                            }
+                        }
+                    }
+                ) { Text("解密并恢复") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRestoreBackupUri = null }) { Text("取消") }
             }
         )
     }

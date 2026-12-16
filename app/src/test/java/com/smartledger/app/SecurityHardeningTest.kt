@@ -1,12 +1,22 @@
 package com.smartledger.app
 
+import com.smartledger.app.data.model.BudgetEntity
+import com.smartledger.app.data.model.CounterpartyCategoryRuleEntity
 import com.smartledger.app.data.model.ExclusionAction
 import com.smartledger.app.data.model.ExclusionMatchType
 import com.smartledger.app.data.model.ExclusionRuleEntity
+import com.smartledger.app.data.model.ExpenseCategory
+import com.smartledger.app.data.model.TransactionEntity
+import com.smartledger.app.data.model.TransactionSource
+import com.smartledger.app.data.model.TransactionType
 import com.smartledger.app.domain.currency.ExchangeRateManager
 import com.smartledger.app.domain.parser.BillImportParser
 import com.smartledger.app.domain.parser.ExclusionMatcher
 import com.smartledger.app.domain.parser.UnsafeBillFileException
+import com.smartledger.app.security.BackupPasswordException
+import com.smartledger.app.security.EncryptedBackupManager
+import com.smartledger.app.security.InvalidBackupFileException
+import com.smartledger.app.security.LedgerBackupPayload
 import com.smartledger.app.security.PrivacySanitizer
 import com.smartledger.app.security.SecurityAuditor
 import com.smartledger.app.security.SecurityCheckLevel
@@ -276,6 +286,100 @@ class SecurityHardeningTest {
         assertTrue(risky.score < 50)
         assertTrue(risky.riskCount >= 3)
         assertTrue(risky.items.any { it.level == SecurityCheckLevel.RISK })
+    }
+
+    @Test
+    fun encryptedBackupRoundTripPreservesAllDataAndRejectsWrongPasswordOrTamper() {
+        val payload = LedgerBackupPayload(
+            exportedAtMs = 1_797_000_000_000L,
+            appVersion = "1.5.1",
+            transactions = listOf(
+                TransactionEntity(
+                    id = 10L,
+                    amountCents = 2400L,
+                    type = TransactionType.EXPENSE,
+                    source = TransactionSource.MAE_NOTIFICATION,
+                    counterparty = "ZUS COFFEE",
+                    category = ExpenseCategory.DINING,
+                    cardLast4 = "4321",
+                    bankName = "MAE (Maybank)",
+                    note = "冰美式",
+                    rawText = "You have paid RM 15.00 to ZUS COFFEE",
+                    timestamp = 1_796_900_000_000L,
+                    dedupKey = "mae_k1",
+                    isExcluded = false
+                ),
+                TransactionEntity(
+                    id = 11L,
+                    amountCents = 5000L,
+                    type = TransactionType.EXPENSE,
+                    source = TransactionSource.MANUAL,
+                    counterparty = "房东转账",
+                    category = ExpenseCategory.HOUSING,
+                    note = "水电费",
+                    timestamp = 1_796_950_000_000L,
+                    dedupKey = "manual_k2",
+                    isExcluded = true,
+                    excludedReason = "规则排除：房东"
+                )
+            ),
+            exclusionRules = listOf(
+                ExclusionRuleEntity(
+                    id = 1L,
+                    pattern = "房东",
+                    matchType = ExclusionMatchType.CONTAINS,
+                    action = ExclusionAction.MARK_EXCLUDED,
+                    enabled = true,
+                    note = "合租代付"
+                )
+            ),
+            categoryRules = listOf(
+                CounterpartyCategoryRuleEntity(
+                    id = 1L,
+                    counterparty = "ZUS COFFEE",
+                    category = ExpenseCategory.DINING,
+                    updatedAt = 1_796_960_000_000L
+                )
+            ),
+            budgets = listOf(
+                BudgetEntity(yearMonth = "2026-12", limitCents = 300_000L, alertThresholdPercent = 85)
+            )
+        )
+
+        // 短密码拒绝
+        assertTrue(
+            runCatching { EncryptedBackupManager.encryptBackup(payload, "123") }.exceptionOrNull() is BackupPasswordException
+        )
+
+        // 正常加密并解密（测试中使用 15000 次迭代加速单测）
+        val encrypted = EncryptedBackupManager.encryptBackup(payload, "MySafePwd#2026", iterations = 15_000)
+        val rawStr = String(encrypted, Charsets.UTF_8)
+        assertFalse(rawStr.contains("ZUS COFFEE"))
+        assertFalse(rawStr.contains("房东转账"))
+
+        val restored = EncryptedBackupManager.decryptBackupBytes(encrypted, "MySafePwd#2026")
+        assertEquals(2, restored.transactions.size)
+        assertEquals("ZUS COFFEE", restored.transactions[0].counterparty)
+        assertEquals(TransactionSource.MAE_NOTIFICATION, restored.transactions[0].source)
+        assertTrue(restored.transactions[1].isExcluded)
+        assertEquals(1, restored.exclusionRules.size)
+        assertEquals("房东", restored.exclusionRules[0].pattern)
+        assertEquals(1, restored.categoryRules.size)
+        assertEquals("ZUS COFFEE", restored.categoryRules[0].counterparty)
+        assertEquals(1, restored.budgets.size)
+        assertEquals(300_000L, restored.budgets[0].limitCents)
+
+        // 错误密码必须抛出 BackupPasswordException
+        assertTrue(
+            runCatching { EncryptedBackupManager.decryptBackupBytes(encrypted, "WrongPwd123") }
+                .exceptionOrNull() is BackupPasswordException
+        )
+
+        // 非备份文件必须抛出 InvalidBackupFileException
+        assertTrue(
+            runCatching { EncryptedBackupManager.decryptBackupBytes("{\"hello\":1}".toByteArray(), "MySafePwd#2026") }
+                .exceptionOrNull() is InvalidBackupFileException
+        )
     }
 
     private fun buildZipBytes(entries: Map<String, ByteArray>): ByteArray {

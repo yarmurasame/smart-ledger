@@ -21,10 +21,14 @@ import com.smartledger.app.domain.parser.CategoryClassifier
 import com.smartledger.app.domain.parser.DedupKeyGenerator
 import com.smartledger.app.domain.parser.ExclusionMatcher
 import com.smartledger.app.domain.parser.ParsedTransaction
+import com.smartledger.app.security.BackupRestoreSummary
+import com.smartledger.app.security.EncryptedBackupManager
+import com.smartledger.app.security.LedgerBackupPayload
 import com.smartledger.app.security.PrivacySanitizer
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.io.InputStream
+import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -374,6 +378,104 @@ class LedgerRepository(
             transactionDao.updateAll(updated)
         }
         return updated.size
+    }
+
+    /**
+     * 导出完整账本的跨设备加密备份（包含全部流水、排除规则、固定分类规则与月度预算）。
+     * 导出前先把本地 Keystore 加密的 rawText 透明解密为脱敏文本，再统一用用户口令 AES-256-GCM 加密。
+     */
+    suspend fun exportEncryptedBackup(
+        outputStream: OutputStream,
+        password: String,
+        appVersion: String
+    ): LedgerBackupPayload {
+        val transactions = transactionDao.getAllOnce().map { tx ->
+            val plainRaw = revealRawText(tx.rawText)
+            tx.copy(rawText = PrivacySanitizer.sanitizeForStorage(plainRaw, minimalMode = false))
+        }
+        val exclusionRules = exclusionRuleDao.getAllOnce()
+        val categoryRules = categoryRuleDao.getAllOnce()
+        val budgets = budgetDao.getAllOnce()
+
+        val payload = LedgerBackupPayload(
+            exportedAtMs = System.currentTimeMillis(),
+            appVersion = appVersion,
+            transactions = transactions,
+            exclusionRules = exclusionRules,
+            categoryRules = categoryRules,
+            budgets = budgets
+        )
+        val encryptedBytes = EncryptedBackupManager.encryptBackup(payload, password)
+        outputStream.write(encryptedBytes)
+        outputStream.flush()
+        return payload
+    }
+
+    /**
+     * 从加密备份文件一键恢复全部流水、排除规则、固定分类规则与月度预算。
+     * @param replaceExisting true 为清空现有数据后原样还原；false 为合并恢复（按 dedupKey 与规则内容自动去重）
+     */
+    suspend fun restoreEncryptedBackup(
+        inputStream: InputStream,
+        password: String,
+        replaceExisting: Boolean
+    ): BackupRestoreSummary {
+        val payload = EncryptedBackupManager.decryptBackup(inputStream, password)
+
+        if (replaceExisting) {
+            transactionDao.deleteAll()
+            pendingDuplicateDao.deleteAll()
+            exclusionRuleDao.deleteAll()
+            categoryRuleDao.deleteAll()
+            budgetDao.deleteAll()
+        }
+
+        var restoredTx = 0
+        var skippedTx = 0
+        for (tx in payload.transactions) {
+            val prepared = tx.copy(
+                id = 0L,
+                rawText = prepareRawTextForStorage(tx.rawText)
+            )
+            val id = transactionDao.insertIgnore(prepared)
+            if (id != -1L) restoredTx++ else skippedTx++
+        }
+
+        val existingExclusions = exclusionRuleDao.getAllOnce()
+            .map { "${it.pattern.lowercase(Locale.ROOT)}|${it.matchType.name}" }
+            .toMutableSet()
+        var restoredExclusions = 0
+        for (rule in payload.exclusionRules) {
+            val sig = "${rule.pattern.lowercase(Locale.ROOT)}|${rule.matchType.name}"
+            if (replaceExisting || existingExclusions.add(sig)) {
+                exclusionRuleDao.upsert(rule.copy(id = 0L))
+                restoredExclusions++
+            }
+        }
+
+        var restoredCategoryRules = 0
+        for (rule in payload.categoryRules) {
+            val existing = categoryRuleDao.findByCounterparty(rule.counterparty)
+            categoryRuleDao.upsert(
+                rule.copy(id = existing?.id ?: 0L)
+            )
+            restoredCategoryRules++
+        }
+
+        var restoredBudgets = 0
+        for (budget in payload.budgets) {
+            budgetDao.upsert(budget)
+            restoredBudgets++
+        }
+
+        return BackupRestoreSummary(
+            restoredTransactions = restoredTx,
+            skippedDuplicateTransactions = skippedTx,
+            restoredExclusionRules = restoredExclusions,
+            restoredCategoryRules = restoredCategoryRules,
+            restoredBudgets = restoredBudgets,
+            replaceMode = replaceExisting
+        )
     }
 
     suspend fun approvePendingDuplicate(item: PendingDuplicateEntity): Boolean {

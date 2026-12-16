@@ -1258,4 +1258,69 @@ class ParserAndExclusionTest {
         assertTrue(incBody.startsWith("一个特别长特别长的境外收款…"))
         assertTrue(incBody.endsWith("· 支付宝"))
     }
+
+    @Test
+    fun parseMaeMaybankNotificationsAndKeepAccessibilityIsolated() {
+        val rates = ExchangeRatesSnapshot(usdToCny = 7.25, jpyToCny = 0.048, myrToCny = 1.60)
+
+        // 1. DuitNow QR 支出（马币自动折算人民币）
+        val qrSpend = NotificationParser.parse(
+            packageName = NotificationParser.MAE_PACKAGE,
+            title = "MAE DuitNow QR Payment",
+            content = "You have paid RM 15.00 to ZUS COFFEE via DuitNow QR.",
+            ratesSnapshot = rates
+        )
+        assertNotNull(qrSpend)
+        assertEquals(TransactionSource.MAE_NOTIFICATION, qrSpend!!.source)
+        assertEquals(TransactionType.EXPENSE, qrSpend.type)
+        assertEquals(2400L, qrSpend.amountCents)
+        assertEquals("ZUS COFFEE", qrSpend.counterparty)
+        assertTrue(matchesSourceFilter(qrSpend.source, SourceFilter.MAE))
+
+        // 2. MAE 实体卡消费 + 尾号识别
+        val cardSpend = NotificationParser.parse(
+            packageName = NotificationParser.M2U_PACKAGE,
+            title = "Maybank Card Alert",
+            content = "Your Maybank card ending 4321 was used for MYR 20.00 at 99 SPEEDMART on 16/12/2026.",
+            ratesSnapshot = rates
+        )
+        assertNotNull(cardSpend)
+        assertEquals(3200L, cardSpend!!.amountCents)
+        assertEquals("4321", cardSpend.cardLast4)
+        assertEquals("99 SPEEDMART", cardSpend.counterparty)
+
+        // 3. 收款收入通知
+        val incoming = NotificationParser.parse(
+            packageName = NotificationParser.MAE_PACKAGE,
+            title = "Money Received",
+            content = "You have received RM 50.00 from ALICE TAN.",
+            ratesSnapshot = rates
+        )
+        assertNotNull(incoming)
+        assertEquals(TransactionType.INCOME, incoming!!.type)
+        assertEquals(8000L, incoming.amountCents)
+
+        // 4. Secure2u 审批、失败交易、推广必须忽略
+        assertNull(
+            NotificationParser.parse(
+                packageName = NotificationParser.MAE_PACKAGE,
+                title = "Secure2u Approval",
+                content = "Tap to approve payment of RM 88.00 to SHOPEE.",
+                ratesSnapshot = rates
+            )
+        )
+        assertNull(
+            NotificationParser.parse(
+                packageName = NotificationParser.MAE_PACKAGE,
+                title = "Payment Failed",
+                content = "Your payment of RM 35.00 to GRAB was unsuccessful.",
+                ratesSnapshot = rates
+            )
+        )
+
+        // 5. 无障碍服务白名单绝对隔离 MAE
+        assertTrue(NotificationParser.isWatchedPackage(NotificationParser.MAE_PACKAGE))
+        assertFalse(NotificationParser.isAccessibilityWatchedPackage(NotificationParser.MAE_PACKAGE))
+        assertFalse(NotificationParser.isAccessibilityWatchedPackage(NotificationParser.M2U_PACKAGE))
+    }
 }

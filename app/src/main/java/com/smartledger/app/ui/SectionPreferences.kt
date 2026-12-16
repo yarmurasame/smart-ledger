@@ -119,10 +119,10 @@ enum class AppSection(
     ),
     MORE_DATA_MANAGE(
         key = "more_data_manage",
-        title = "数据管理",
-        subtitle = "账单统计与清空",
+        title = "备份与数据",
+        subtitle = "加密备份/恢复/清空",
         group = SectionGroup.MORE,
-        defaultVisible = false,
+        defaultVisible = true,
         accentColorHex = 0xFFEF5350
     ),
     MORE_SIMULATOR(

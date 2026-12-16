@@ -137,6 +137,8 @@ fun RulesAndSettingsScreen(
     onDeleteExclusionRule: (ExclusionRuleEntity) -> Unit,
     onDeleteCategoryRule: (CounterpartyCategoryRuleEntity) -> Unit,
     onSimulateCapture: (String) -> Unit,
+    onExportEncryptedBackup: () -> Unit,
+    onImportEncryptedBackup: () -> Unit,
     onDeleteAllTransactions: () -> Unit,
     onSaveUpdateSettings: (String, Boolean) -> Unit,
     onCheckUpdateNow: () -> Unit
@@ -252,11 +254,11 @@ fun RulesAndSettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("微信 / 支付宝 / TNG / 中行通知监听", fontWeight = FontWeight.SemiBold)
+                                Text("微信 / 支付宝 / TNG / MAE / 中行通知监听", fontWeight = FontWeight.SemiBold)
                                 Text(
                                     text = when {
                                         notificationAccessEnabled && listenerConnected ->
-                                            "运行中 · 自动监听支付与外币折算"
+                                            "运行中 · 自动监听支付与外币折算（MAE 仅用通知监听，不触碰无障碍）"
                                         notificationAccessEnabled ->
                                             "已授权但未连接（可关闭再重开通知权限）"
                                         else ->
@@ -1397,15 +1399,37 @@ fun RulesAndSettingsScreen(
             }
 
             AppSection.MORE_DATA_MANAGE -> {
-                val dataSub = "本地共 ${state.allTransactions.size} 条流水" +
-                    if (state.pendingDuplicates.isNotEmpty()) " · ${state.pendingDuplicates.size} 条待确认重复" else ""
+                val dataSub = "本地共 ${state.allTransactions.size} 条流水 · 支持加密备份与跨机一键恢复"
                 CollapsibleMoreCard(
-                    title = "账单数据管理",
+                    title = "本地加密备份与数据管理",
                     subtitle = dataSub,
                     expanded = expanded,
                     onToggle = { toggleSectionExpanded(section) }
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "加密备份使用 PBKDF2 + AES-256-GCM 独立口令加密，完整保存全部流水、手动记账、排除规则、固定分类规则与月度预算。建议保存到手机「下载」或「文档」目录，卸载重装或换新手机均可一键原样恢复。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onExportEncryptedBackup,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("导出加密备份")
+                            }
+                            OutlinedButton(
+                                onClick = onImportEncryptedBackup,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("从备份一键恢复")
+                            }
+                        }
+                        HorizontalDivider()
                         Button(
                             onClick = { showClearAllDialog = true },
                             enabled = state.allTransactions.isNotEmpty() || state.pendingDuplicates.isNotEmpty(),
@@ -1430,7 +1454,7 @@ fun RulesAndSettingsScreen(
             AppSection.MORE_SIMULATOR -> {
                 CollapsibleMoreCard(
                     title = "内置模拟采集测试",
-                    subtitle = "一键模拟微信 / 支付宝 / TNG / 中行 / 农行短信",
+                    subtitle = "一键模拟微信 / 支付宝 / TNG / MAE / 中行 / 农行短信",
                     expanded = expanded,
                     onToggle = { toggleSectionExpanded(section) }
                 ) {
@@ -1452,6 +1476,9 @@ fun RulesAndSettingsScreen(
                             }
                             OutlinedButton(onClick = { onSimulateCapture("tng") }) {
                                 Text("模拟 TNG 马币")
+                            }
+                            OutlinedButton(onClick = { onSimulateCapture("mae") }) {
+                                Text("模拟 MAE 马币")
                             }
                             OutlinedButton(onClick = { onSimulateCapture("boc") }) {
                                 Text("模拟中国银行")

@@ -17,12 +17,16 @@ data class NotificationParseResult(
  * 1. 微信支付通知（com.tencent.mm，含折叠多条前缀清理与宽口径支付凭证适配）
  * 2. 支付宝通知（com.eg.android.AlipayGphone）
  * 3. Touch 'n Go eWallet / TNG 通知（my.com.tngdigital.ewallet，自动马币折算人民币）
- * 4. 中国银行 / 缤纷生活 / 中行海外 App 通知（支持多币种折算与余额尾部剥离）
+ * 4. MAE by Maybank2u / Maybank 通知（com.maybank2u.life 等，纯通知监听、马币自动折算，过滤 Secure2u 审批）
+ * 5. 中国银行 / 缤纷生活 / 中行海外 App 通知（支持多币种折算与余额尾部剥离）
  */
 object NotificationParser {
     const val WECHAT_PACKAGE = "com.tencent.mm"
     const val ALIPAY_PACKAGE = "com.eg.android.AlipayGphone"
     const val TNG_PACKAGE = "my.com.tngdigital.ewallet"
+    const val MAE_PACKAGE = "com.maybank2u.life"
+    const val M2U_PACKAGE = "com.maybank2u.m2umobile"
+    const val M2U_BIZ_PACKAGE = "com.maybank2u.business"
     const val BOC_PACKAGE = "com.chinamworld.bocmbci"
     const val BOC_CREDIT_PACKAGE = "com.boc.bocop.container"
     const val BOC_CREDIT_ALT_PACKAGE = "com.boc.creditcard"
@@ -84,6 +88,26 @@ object NotificationParser {
         "充值", "go+ earnings", "daily earnings", "voucher", "promo", "rewards"
     )
 
+    // MAE (Maybank) 关键词（英/马来/中）
+    private val maeExpenseKeywords = listOf(
+        "paid", "payment", "spent", "purchase", "deducted", "deduction", "debit",
+        "debited", "charged", "transferred", "transfer to", "sent rm", "sent myr",
+        "duitnow qr", "qrpay", "qr pay", "card spend", "was used", "auto-debit",
+        "bill payment", "jompay", "fpx", "pembayaran", "bayaran", "dibelanjakan",
+        "付款", "支付", "消费", "扣款", "转出", "支出"
+    )
+    private val maeIncomeKeywords = listOf(
+        "received", "credited", "money received", "incoming", "transfer received",
+        "diterima", "dikreditkan", "收到", "收款", "转入", "到账", "入账"
+    )
+    private val maeIgnoreKeywords = listOf(
+        "secure2u", "approve", "authorise", "authorize", "pending approval",
+        "tap to approve", "confirm your transaction", "reject",
+        "failed", "unsuccessful", "declined", "rejected", "expired",
+        "tabung", "top up your mae", "reload your mae", "promo", "campaign",
+        "rewards", "voucher", "e-statement", "statement is ready", "bill reminder"
+    )
+
     // 中国银行关键词（中/英双语）
     private val bocExpenseKeywords = listOf(
         "消费", "支出", "扣款", "扣费", "付款", "支付", "支取", "转出",
@@ -121,14 +145,22 @@ object NotificationParser {
 
     private val enCounterpartyPatterns = listOf(
         Regex("(?:merchant|recipient|payee)[：:]\\s*([^.,;\\n]{1,40})", RegexOption.IGNORE_CASE),
-        Regex("(?:paid|payment|transferred|sent|transfer)\\s+(?:rm|myr|usd|jpy|cny)?\\s*[\\d,.]+\\s+(?:to|at)\\s+([^.,;\\n]{1,45})", RegexOption.IGNORE_CASE),
-        Regex("\\b(?:to|at|from)\\s+([A-Za-z0-9\\u4e00-\\u9fa5][A-Za-z0-9\\u4e00-\\u9fa5\\s&'\\-/().]{1,40})", RegexOption.IGNORE_CASE)
+        Regex("(?:paid|payment|transferred|sent|transfer|spent|debited|charged|used)\\s+(?:of\\s+|for\\s+)?(?:rm|myr|usd|jpy|cny)?\\s*[\\d,.]+\\s+(?:to|at|for)\\s+([^.,;\\n]{1,45})", RegexOption.IGNORE_CASE),
+        Regex("\\b(?:to|at|from|kepada)\\s+([A-Za-z0-9\\u4e00-\\u9fa5][A-Za-z0-9\\u4e00-\\u9fa5\\s&'\\-/().]{1,40})", RegexOption.IGNORE_CASE)
     )
 
     private val cardTailRegex = Regex("(?:尾号|账户|卡号|信用卡|借记卡|ending\\s*(?:in)?|card\\s*\\*+)\\s*[（(]?(\\d{4})[）)]?", RegexOption.IGNORE_CASE)
 
     fun isWatchedPackage(packageName: String): Boolean {
         return resolveSource(packageName, "", "") != null
+    }
+
+    /**
+     * 无障碍读屏白名单：显式排除 MAE (Maybank) 等强风控银行 App，仅通过系统通知监听记账。
+     */
+    fun isAccessibilityWatchedPackage(packageName: String): Boolean {
+        val src = resolveSource(packageName, "", "") ?: return false
+        return src != TransactionSource.MAE_NOTIFICATION
     }
 
     fun resolveSource(packageName: String, title: String, content: String): TransactionSource? {
@@ -139,6 +171,9 @@ object NotificationParser {
             pkg == ALIPAY_PACKAGE.lowercase(Locale.US) || pkg.startsWith("com.eg.android.alipaygphone") ->
                 TransactionSource.ALIPAY_NOTIFICATION
             pkg == TNG_PACKAGE || pkg.contains("tngdigital") -> TransactionSource.TNG_NOTIFICATION
+            pkg == MAE_PACKAGE || pkg == M2U_PACKAGE || pkg == M2U_BIZ_PACKAGE ||
+                pkg.startsWith("com.maybank2u.") || pkg.contains("maybank") ->
+                TransactionSource.MAE_NOTIFICATION
             pkg in bocExactPackages || pkg.contains("chinamworld.boc") || pkg.startsWith("com.boc.") ->
                 TransactionSource.BOC_NOTIFICATION
             pkg.contains("boc") && (
@@ -196,6 +231,7 @@ object NotificationParser {
             TransactionSource.WECHAT_NOTIFICATION -> parseWeChat(cleanTitle, cleanContent, fullText, bodyWithoutBalance, timestampMs, ratesSnapshot)
             TransactionSource.ALIPAY_NOTIFICATION -> parseAlipay(cleanTitle, cleanContent, fullText, bodyWithoutBalance, timestampMs, ratesSnapshot)
             TransactionSource.TNG_NOTIFICATION -> parseTng(cleanTitle, cleanContent, fullText, bodyWithoutBalance, timestampMs, ratesSnapshot)
+            TransactionSource.MAE_NOTIFICATION -> parseMae(cleanTitle, cleanContent, fullText, bodyWithoutBalance, timestampMs, ratesSnapshot)
             TransactionSource.BOC_NOTIFICATION -> parseBoc(cleanTitle, cleanContent, fullText, bodyWithoutBalance, timestampMs, ratesSnapshot)
             else -> NotificationParseResult(null, "不支持的通知来源")
         }
@@ -352,6 +388,52 @@ object NotificationParser {
                 timestamp = timestampMs
             ),
             reason = "已识别 TNG ${type.displayName} ¥${AmountParser.formatCents(amountCents)}"
+        )
+    }
+
+    private fun parseMae(
+        cleanTitle: String,
+        cleanContent: String,
+        fullText: String,
+        bodyWithoutBalance: String,
+        timestampMs: Long,
+        ratesSnapshot: ExchangeRatesSnapshot
+    ): NotificationParseResult {
+        if (maeIgnoreKeywords.any { bodyWithoutBalance.contains(it, ignoreCase = true) }) {
+            return NotificationParseResult(null, "MAE 审批/营销/失败通知，已忽略")
+        }
+
+        val isIncome = maeIncomeKeywords.any { bodyWithoutBalance.contains(it, ignoreCase = true) }
+        val isExpense = maeExpenseKeywords.any { bodyWithoutBalance.contains(it, ignoreCase = true) }
+        if (!isIncome && !isExpense) {
+            return NotificationParseResult(null, "MAE 非交易通知")
+        }
+
+        val extracted = extractAmountAndCurrency(bodyWithoutBalance, defaultCurrency = CurrencyCode.MYR)
+            ?: return NotificationParseResult(null, "MAE 通知未识别到有效金额")
+
+        val type = if (isIncome && !isExpense) TransactionType.INCOME else TransactionType.EXPENSE
+        val (amountCents, fxNote) = toCnyCentsAndNote(extracted.first, extracted.second, ratesSnapshot)
+        val cardTail = cardTailRegex.find(fullText)?.groupValues?.getOrNull(1)
+        val counterparty = extractCounterparty(bodyWithoutBalance, preferEnglish = true)
+            ?: if (cardTail != null) "MAE 卡(尾号$cardTail)" else "MAE 商户"
+        val bankLabel = if (cardTail != null) "MAE Maybank(尾号$cardTail)" else "MAE (Maybank)"
+        val finalNote = mergeNote(cleanTitle.ifBlank { "MAE by Maybank2u" }, fxNote)
+
+        return NotificationParseResult(
+            transaction = ParsedTransaction(
+                amountCents = amountCents,
+                type = type,
+                source = TransactionSource.MAE_NOTIFICATION,
+                counterparty = counterparty,
+                category = CategoryClassifier.classify(counterparty, cleanContent),
+                cardLast4 = cardTail,
+                bankName = bankLabel,
+                note = finalNote,
+                rawText = fullText,
+                timestamp = timestampMs
+            ),
+            reason = "已识别 MAE ${type.displayName} ¥${AmountParser.formatCents(amountCents)}"
         )
     }
 

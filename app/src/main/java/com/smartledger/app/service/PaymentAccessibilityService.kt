@@ -81,8 +81,8 @@ class PaymentAccessibilityService : AccessibilityService() {
             if (event == null) return
             val pkg = event.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return
 
-            // 严格隔离隐私：只处理监控的 4 类支付 App，其他应用直接返回
-            if (!NotificationParser.isWatchedPackage(pkg)) return
+            // 严格隔离隐私：只处理允许无障碍的支付 App（显式排除 MAE 等强风控银行 App）
+            if (!NotificationParser.isAccessibilityWatchedPackage(pkg)) return
 
             // 防微信风控避让：开启后完全跳过微信侧无障碍读屏，避免微信支付弹出风险交易提醒
             if (pkg == NotificationParser.WECHAT_PACKAGE && SecurityPreferences.isSkipWeChatAccessibility(this)) {
@@ -185,7 +185,7 @@ class PaymentAccessibilityService : AccessibilityService() {
                 } catch (_: Throwable) {
                     ""
                 }
-                if (NotificationParser.isWatchedPackage(rPkg) && candidateRoots.none { it == r }) {
+                if (NotificationParser.isAccessibilityWatchedPackage(rPkg) && candidateRoots.none { it == r }) {
                     candidateRoots.add(r)
                 }
             }
@@ -200,7 +200,7 @@ class PaymentAccessibilityService : AccessibilityService() {
                 } catch (_: Throwable) {
                     null
                 }
-                if (rPkg != null && !NotificationParser.isWatchedPackage(rPkg)) {
+                if (rPkg != null && !NotificationParser.isAccessibilityWatchedPackage(rPkg)) {
                     continue
                 }
                 if (rPkg != null) {
@@ -218,7 +218,7 @@ class PaymentAccessibilityService : AccessibilityService() {
                 }
             }
 
-            if (!NotificationParser.isWatchedPackage(resolvedPkg)) {
+            if (!NotificationParser.isAccessibilityWatchedPackage(resolvedPkg)) {
                 return
             }
             if (texts.isEmpty()) {
